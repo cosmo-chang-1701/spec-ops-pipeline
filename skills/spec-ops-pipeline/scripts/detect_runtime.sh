@@ -118,8 +118,8 @@ case $ecosystem in
     scout_model=$worker_model scout_effort=$worker_effort scout_alias=$worker_alias
     detected_by+=";model:$gemini_profile($gemini_source)" ;;
   codex)
-    lead_model=gpt-6-astra   lead_effort=high     lead_alias=$lead_model
-    worker_model=gpt-6.1-sol worker_effort=medium worker_alias=$worker_model
+    lead_model=gpt-6.3-astra lead_effort=high     lead_alias=$lead_model
+    worker_model=gpt-6.2-sol worker_effort=medium worker_alias=$worker_model
     light_model=gpt-6-luna   light_effort=medium  light_alias=$light_model
     scout_model=gpt-6-luna   scout_effort=medium  scout_alias=$scout_model ;;
 esac
