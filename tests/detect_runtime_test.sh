@@ -87,10 +87,13 @@ check_eq "--help does not print code" "$(env -i PATH="$PATH" HOME="$WORK" bash "
 
 section "codex defaults"
 AGENT=codex; out=$(run)
-check_eq "codex lead" "$(json_get '["lead"]["model"]' <<<"$out")/$(json_get '["lead"]["effort"]' <<<"$out")/$(json_get '["lead"]["dispatch_model"]' <<<"$out")" gpt-6-astra/high/gpt-6-astra
-check_eq "codex worker" "$(json_get '["worker"]["model"]' <<<"$out")/$(json_get '["worker"]["effort"]' <<<"$out")/$(json_get '["worker"]["dispatch_model"]' <<<"$out")" gpt-6.1-sol/medium/gpt-6.1-sol
+check_eq "codex lead" "$(json_get '["lead"]["model"]' <<<"$out")/$(json_get '["lead"]["effort"]' <<<"$out")/$(json_get '["lead"]["dispatch_model"]' <<<"$out")" gpt-6.3-astra/high/gpt-6.3-astra
+check_eq "codex worker" "$(json_get '["worker"]["model"]' <<<"$out")/$(json_get '["worker"]["effort"]' <<<"$out")/$(json_get '["worker"]["dispatch_model"]' <<<"$out")" gpt-6.2-sol/medium/gpt-6.2-sol
 check_eq "codex worker_light" "$(json_get '["worker_light"]["model"]' <<<"$out")/$(json_get '["worker_light"]["effort"]' <<<"$out")/$(json_get '["worker_light"]["dispatch_model"]' <<<"$out")" gpt-6-luna/medium/gpt-6-luna
 check_eq "codex scout" "$(json_get '["scout"]["model"]' <<<"$out")/$(json_get '["scout"]["effort"]' <<<"$out")/$(json_get '["scout"]["dispatch_model"]' <<<"$out")" gpt-6-luna/medium/gpt-6-luna
+out=$(run SOP_LEAD_MODEL=gpt-6.2-sol)
+check_eq "codex lead fallback" "$(json_get '["lead"]["model"]' <<<"$out")/$(json_get '["lead"]["effort"]' <<<"$out")/$(json_get '["lead"]["dispatch_model"]' <<<"$out")" gpt-6.2-sol/high/gpt-6.2-sol
+check_eq "codex worker under lead fallback" "$(json_get '["worker"]["model"]' <<<"$out")/$(json_get '["worker"]["effort"]' <<<"$out")/$(json_get '["worker"]["dispatch_model"]' <<<"$out")" gpt-6.2-sol/medium/gpt-6.2-sol
 
 
 section "overrides"

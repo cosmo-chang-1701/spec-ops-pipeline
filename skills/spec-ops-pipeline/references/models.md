@@ -8,9 +8,9 @@ heuristics — e.g. a Claude Code session may also run next to other agents' env
 
 | Role | Runs | Claude (Claude Code) | Gemini (Antigravity) | Codex |
 | :--- | :--- | :--- | :--- | :--- |
-| Lead (main thread) | Steps 0–6 orchestration, test/DoD runs, subagent disposition, worktrees, PRs | `worker` (`claude-sonnet-5-5` · medium) | `worker` (`gemini-4-hydrogen-high` · high) | `worker` (`gpt-6.1-sol` · medium) |
-| `lead` | Planner ([planner.md](planner.md)), Plan Critic ([plan-critic.md](plan-critic.md)) & Reviewer ([review-checklist.md](review-checklist.md#reviewer-subagent)) subagents | `claude-opus-5-5` · high | `gemini-4-neon-high` · high | `gpt-6-astra` · high |
-| `worker` | Main thread · standard Worker tasks | `claude-sonnet-5-5` · medium | `gemini-4-hydrogen-high` · high | `gpt-6.1-sol` · medium |
+| Lead (main thread) | Steps 0–6 orchestration, test/DoD runs, subagent disposition, worktrees, PRs | `worker` (`claude-sonnet-5-5` · medium) | `worker` (`gemini-4-hydrogen-high` · high) | `worker` (`gpt-6.2-sol` · medium) |
+| `lead` | Planner ([planner.md](planner.md)), Plan Critic ([plan-critic.md](plan-critic.md)) & Reviewer ([review-checklist.md](review-checklist.md#reviewer-subagent)) subagents | `claude-opus-5-5` · high | `gemini-4-neon-high` · high | `gpt-6.3-astra` · high |
+| `worker` | Main thread · standard Worker tasks | `claude-sonnet-5-5` · medium | `gemini-4-hydrogen-high` · high | `gpt-6.2-sol` · medium |
 | `worker_light` | Light tasks ([tiers](#worker-tier)) | `claude-haiku-5-5` · medium | same as `worker` | `gpt-6-luna` · medium |
 | `scout` | Read-only audit sweeps ([scout.md](scout.md)) | `claude-haiku-5-5` · medium | same as `worker` | `gpt-6-luna` · medium |
 
@@ -27,8 +27,8 @@ The Gemini column is the `gemini-4` profile (default). The `model` key of
   other role `gemini-3.8-flash-medium` · medium.
 - `Gemini 4 ...`, a missing file, or any other model keeps `gemini-4`.
 
-In Codex, if `gpt-6-astra` is out of quota or unavailable, fall back to `gpt-6.1-sol` · high
-for `lead` via `SOP_LEAD_MODEL=gpt-6.1-sol`.
+In Codex, if `gpt-6.3-astra` is out of quota or unavailable, fall back to `gpt-6.2-sol` · high
+for `lead` via `SOP_LEAD_MODEL=gpt-6.2-sol`.
 
 Switching to the main-thread (`worker`) model: [SKILL.md](../SKILL.md#model-assignment).
 Unknown ecosystems fall back to the Claude column. Each block also has `dispatch_model`, the
