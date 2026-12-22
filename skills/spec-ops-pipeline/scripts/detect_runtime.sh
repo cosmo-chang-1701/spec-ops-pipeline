@@ -17,9 +17,10 @@
 # Per-field overrides: SOP_LEAD_MODEL, SOP_LEAD_EFFORT, SOP_WORKER_MODEL, SOP_WORKER_EFFORT,
 # SOP_WORKER_LIGHT_MODEL, SOP_WORKER_LIGHT_EFFORT, SOP_SCOUT_MODEL, SOP_SCOUT_EFFORT.
 # Gemini profile: the `model` key of ~/.gemini/antigravity-cli/settings.json (display name or
-# id) picks gemini-3.8-flash (Gemini 3.8 Flash...), claude (Claude...), gemini-4-hydrogen
-# (Gemini 4 Hydrogen..., same models as gemini-4: lead is Neon; set SOP_LEAD_MODEL=gemini-4-hydrogen-high when Neon is out of quota), or gemini-4 (default, also for Gemini 4 Neon... or any unrecognised
-# model or missing file); reported in detected_by as model:<profile>(settings|default).
+# id) picks claude (Claude...), gemini-4-hydrogen (Gemini Hydrogen...; lead is still Neon, set
+# SOP_LEAD_MODEL=gemini-4-hydrogen-high when Neon is out of quota), or gemini-4 (default, also
+# for Gemini Neon..., Gemini Carbon... or any unrecognised model or missing file). The older
+# Gemini 4 ... names still match. Reported in detected_by as model:<profile>(settings|default).
 # Session split: SOP_SESSION_SPLIT = never (default: continue in the same session at phase 2),
 # always (fresh session for phase 2), or auto (split with an H-risk task, 3+ tasks, or staged
 # mode); reported as "session_split".
@@ -55,7 +56,7 @@ while (($#)); do
   case $1 in
     --agent) [[ $# -ge 2 ]] || die "--agent needs a value"; agent_flag=$2; shift 2 ;;
     --agent=*) agent_flag=${1#*=}; shift ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -85,8 +86,8 @@ fi
 
 case $ecosystem in
   claude)
-    lead_model=claude-opus-5-5   lead_effort=high   lead_alias=opus
-    worker_model=claude-sonnet-5-5 worker_effort=medium
+    lead_model=claude-opus-5-6   lead_effort=high   lead_alias=opus
+    worker_model=claude-sonnet-5-6 worker_effort=medium
     worker_alias=sonnet
     light_model=claude-haiku-5-5   light_effort=medium light_alias=haiku
     scout_model=claude-haiku-5-5   scout_effort=medium scout_alias=haiku ;;
@@ -95,27 +96,29 @@ case $ecosystem in
     gemini_source=default
     gemini_cfg=$(gemini_configured_model | tr '[:upper:]' '[:lower:]')
     case $gemini_cfg in
-      "gemini 3.8 flash"*|gemini-3.8-flash*)   gemini_profile=gemini-3.8-flash  gemini_source=settings ;;
-      "claude"*|claude-*)                      gemini_profile=claude            gemini_source=settings ;;
-      "gemini 4 hydrogen"*|gemini-4-hydrogen*) gemini_profile=gemini-4-hydrogen gemini_source=settings ;;
-      "gemini 4"*|gemini-4-*)                  gemini_profile=gemini-4          gemini_source=settings ;;
-      *)                                       gemini_profile=gemini-4 ;;
+      "claude"*|claude-*)
+        gemini_profile=claude            gemini_source=settings ;;
+      "gemini hydrogen"*|"gemini 4 hydrogen"*|gemini-4-hydrogen*)
+        gemini_profile=gemini-4-hydrogen gemini_source=settings ;;
+      "gemini neon"*|"gemini carbon"*|"gemini 4"*|gemini-4-*)
+        gemini_profile=gemini-4          gemini_source=settings ;;
+      *)
+        gemini_profile=gemini-4 ;;
     esac
     case $gemini_profile in
-      gemini-3.8-flash)
-        lead_model=gemini-3.8-flash-high     lead_effort=high
-        worker_model=gemini-3.8-flash-medium worker_effort=medium ;;
       claude)
         lead_model=claude-opus-5-5-high      lead_effort=high
-        worker_model=claude-sonnet-5-5-medium worker_effort=medium ;;
+        worker_model=claude-sonnet-5-5-medium worker_effort=medium
+        scout_model=$worker_model            scout_effort=$worker_effort ;;
       *)
         lead_model=gemini-4-neon-high       lead_effort=high
-        worker_model=gemini-4-hydrogen-high  worker_effort=high ;;
+        worker_model=gemini-4-hydrogen-high  worker_effort=high
+        scout_model=gemini-helium-high       scout_effort=high ;;
     esac
     lead_alias=$lead_model
     worker_alias=$worker_model
     light_model=$worker_model light_effort=$worker_effort light_alias=$worker_alias
-    scout_model=$worker_model scout_effort=$worker_effort scout_alias=$worker_alias
+    scout_alias=$scout_model
     detected_by+=";model:$gemini_profile($gemini_source)" ;;
   codex)
     lead_model=gpt-6.3-astra lead_effort=high     lead_alias=$lead_model

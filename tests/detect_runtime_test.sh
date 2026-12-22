@@ -7,10 +7,10 @@ run() { env -i PATH="$PATH" HOME="$WORK" "$@" bash "$D" --agent "$AGENT"; }
 
 section "claude defaults"
 AGENT=claude; out=$(run)
-check_eq "lead model" "$(json_get '["lead"]["model"]' <<<"$out")" claude-opus-5-5
+check_eq "lead model" "$(json_get '["lead"]["model"]' <<<"$out")" claude-opus-5-6
 check_eq "lead effort" "$(json_get '["lead"]["effort"]' <<<"$out")" high
 check_eq "lead dispatch alias" "$(json_get '["lead"]["dispatch_model"]' <<<"$out")" opus
-check_eq "worker model" "$(json_get '["worker"]["model"]' <<<"$out")" claude-sonnet-5-5
+check_eq "worker model" "$(json_get '["worker"]["model"]' <<<"$out")" claude-sonnet-5-6
 check_eq "worker effort" "$(json_get '["worker"]["effort"]' <<<"$out")" medium
 check_eq "worker dispatch alias" "$(json_get '["worker"]["dispatch_model"]' <<<"$out")" sonnet
 check_eq "light worker model" "$(json_get '["worker_light"]["model"]' <<<"$out")" claude-haiku-5-5
@@ -31,9 +31,12 @@ gemini_case() {
   local r
   check_eq "$1: detected_by" "$(json_get '["detected_by"]' <<<"$out")" "flag:--agent;model:$3($4)"
   check_eq "$1: lead" "$(json_get '["lead"]["model"]' <<<"$out")/$(json_get '["lead"]["effort"]' <<<"$out")/$(json_get '["lead"]["dispatch_model"]' <<<"$out")" "$5/high/$5"
-  for r in worker worker_light scout; do
+  for r in worker worker_light; do
     check_eq "$1: $r" "$(json_get "[\"$r\"][\"model\"]" <<<"$out")/$(json_get "[\"$r\"][\"effort\"]" <<<"$out")/$(json_get "[\"$r\"][\"dispatch_model\"]" <<<"$out")" "$6/$7/$6"
   done
+  local scout=gemini-helium-high/high/gemini-helium-high
+  [[ $3 != claude ]] || scout=$6/$7/$6
+  check_eq "$1: scout" "$(json_get '["scout"]["model"]' <<<"$out")/$(json_get '["scout"]["effort"]' <<<"$out")/$(json_get '["scout"]["dispatch_model"]' <<<"$out")" "$scout"
 }
 section "gemini profiles"
 gemini_case "no settings file" "" gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
@@ -49,6 +52,18 @@ gemini_case "gemini 4 hydrogen display name" '{
 gemini_case "gemini 4 hydrogen id" '{
   "model": "gemini-4-hydrogen-high"
 }' gemini-4-hydrogen settings gemini-4-neon-high gemini-4-hydrogen-high high
+gemini_case "gemini hydrogen display name" '{
+  "model": "Gemini Hydrogen (High)"
+}' gemini-4-hydrogen settings gemini-4-neon-high gemini-4-hydrogen-high high
+gemini_case "gemini neon display name" '{
+  "model": "Gemini Neon (High)"
+}' gemini-4 settings gemini-4-neon-high gemini-4-hydrogen-high high
+gemini_case "gemini carbon display name" '{
+  "model": "Gemini Carbon (High)"
+}' gemini-4 settings gemini-4-neon-high gemini-4-hydrogen-high high
+gemini_case "gemini helium display name" '{
+  "model": "Gemini Helium (High)"
+}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
 gemini_case "claude display name" '{
   "model": "Claude Opus 5.5 (High)"
 }' claude settings claude-opus-5-5-high claude-sonnet-5-5-medium medium
@@ -60,26 +75,26 @@ gemini_case "claude id" '{
 }' claude settings claude-opus-5-5-high claude-sonnet-5-5-medium medium
 gemini_case "flash display name" '{
   "model": "Gemini 3.8 Flash (Low)"
-}' gemini-3.8-flash settings gemini-3.8-flash-high gemini-3.8-flash-medium medium
+}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
 gemini_case "flash id" '{
   "model": "gemini-3.8-flash-high"
-}' gemini-3.8-flash settings gemini-3.8-flash-high gemini-3.8-flash-medium medium
+}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
 gemini_case "unrecognised model" '{
   "model": "GPT-OSS 120B (Medium)"
 }' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
 gemini_case "top-level model wins over a later nested one" '{
-  "model": "Gemini 3.8 Flash (High)",
+  "model": "Claude Opus 5.5 (High)",
   "permissions": {
     "model": "Gemini 4 Neon (High)"
   }
-}' gemini-3.8-flash settings gemini-3.8-flash-high gemini-3.8-flash-medium medium
+}' claude settings claude-opus-5-5-high claude-sonnet-5-5-medium medium
 gemini_case "no model key" '{
   "colorScheme": "dark"
 }' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
-printf '{\n  "model": "Gemini 3.8 Flash (High)"\n}\n' >"$SETTINGS"
+printf '{\n  "model": "Claude Opus 5.5 (High)"\n}\n' >"$SETTINGS"
 out=$(run SOP_WORKER_MODEL=x)
 check_eq "SOP_WORKER_MODEL beats the profile" "$(json_get '["worker"]["model"]' <<<"$out")" x
-check_eq "profile still applies to the lead" "$(json_get '["lead"]["model"]' <<<"$out")" gemini-3.8-flash-high
+check_eq "profile still applies to the lead" "$(json_get '["lead"]["model"]' <<<"$out")" claude-opus-5-5-high
 rm -f "$SETTINGS"
 last=$(env -i PATH="$PATH" HOME="$WORK" bash "$D" --help | tail -n 1)
 check_eq "--help ends at the last header line" "${last:0:1}" "#"

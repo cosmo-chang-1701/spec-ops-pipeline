@@ -16,7 +16,7 @@ Use the subagent tool (`Agent` / `Task`), not a shell call:
   under the worktree (or `cd` there in each shell command).
 - Do **not** set `isolation: "worktree"` — the worktree is already managed by `worktree.sh`.
 
-The main thread runs on the `worker` model (Sonnet 5.5 / medium by default); on the wrong
+The main thread runs on the `worker` model (Sonnet 5.6 / medium by default); on the wrong
 model, see [SKILL.md](../SKILL.md#model-assignment).
 
 A Worker's diff is later reviewed by a different, read-only subagent on the `lead` model
@@ -42,7 +42,7 @@ codex exec \
   --mode accept-edits \
   --output-format text) > "<run dir>/worker-<slug>.md"
 ```
-Model ids carry the effort suffix (`gemini-3.8-flash-high`); list them with `agy models`.
+Model ids carry the effort suffix (`gemini-4-neon-high`); list them with `agy models`.
 If the Antigravity session exposes a native subagent tool, prefer it with the same model.
 
 ## Parallel dispatch (several tasks in a stage)

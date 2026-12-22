@@ -8,24 +8,23 @@ heuristics — e.g. a Claude Code session may also run next to other agents' env
 
 | Role | Runs | Claude (Claude Code) | Gemini (Antigravity) | Codex |
 | :--- | :--- | :--- | :--- | :--- |
-| Lead (main thread) | Steps 0–6 orchestration, test/DoD runs, subagent disposition, worktrees, PRs | `worker` (`claude-sonnet-5-5` · medium) | `worker` (`gemini-4-hydrogen-high` · high) | `worker` (`gpt-6.2-sol` · medium) |
-| `lead` | Planner ([planner.md](planner.md)), Plan Critic ([plan-critic.md](plan-critic.md)) & Reviewer ([review-checklist.md](review-checklist.md#reviewer-subagent)) subagents | `claude-opus-5-5` · high | `gemini-4-neon-high` · high | `gpt-6.3-astra` · high |
-| `worker` | Main thread · standard Worker tasks | `claude-sonnet-5-5` · medium | `gemini-4-hydrogen-high` · high | `gpt-6.2-sol` · medium |
+| Lead (main thread) | Steps 0–6 orchestration, test/DoD runs, subagent disposition, worktrees, PRs | `worker` (`claude-sonnet-5-6` · medium) | `worker` (`gemini-4-hydrogen-high` · high) | `worker` (`gpt-6.2-sol` · medium) |
+| `lead` | Planner ([planner.md](planner.md)), Plan Critic ([plan-critic.md](plan-critic.md)) & Reviewer ([review-checklist.md](review-checklist.md#reviewer-subagent)) subagents | `claude-opus-5-6` · high | `gemini-4-neon-high` · high | `gpt-6.3-astra` · high |
+| `worker` | Main thread · standard Worker tasks | `claude-sonnet-5-6` · medium | `gemini-4-hydrogen-high` · high | `gpt-6.2-sol` · medium |
 | `worker_light` | Light tasks ([tiers](#worker-tier)) | `claude-haiku-5-5` · medium | same as `worker` | `gpt-6-luna` · medium |
-| `scout` | Read-only audit sweeps ([scout.md](scout.md)) | `claude-haiku-5-5` · medium | same as `worker` | `gpt-6-luna` · medium |
+| `scout` | Read-only audit sweeps ([scout.md](scout.md)) | `claude-haiku-5-5` · medium | `gemini-helium-high` · high | `gpt-6-luna` · medium |
 
 The Gemini column is the `gemini-4` profile (default). The `model` key of
 `~/.gemini/antigravity-cli/settings.json` (display name or id) selects the Antigravity profile;
 `detected_by` reports `model:<profile>(settings|default)`:
-- `Gemini 4 Hydrogen ...` (`gemini-4-hydrogen`): `lead` uses `gemini-4-neon-high` · high while Neon has
+- `Gemini Hydrogen ...` (`gemini-4-hydrogen`): `lead` uses `gemini-4-neon-high` · high while Neon has
   quota; when it is out of quota or unavailable (the script cannot detect this), set
-  `SOP_LEAD_MODEL=gemini-4-hydrogen-high` to fall back to Hydrogen · high. Every other role
-  remains `gemini-4-hydrogen-high` · high.
+  `SOP_LEAD_MODEL=gemini-4-hydrogen-high` to fall back to Hydrogen · high. `scout` uses
+  `gemini-helium-high` · high; every other role remains `gemini-4-hydrogen-high` · high.
 - `Claude ...` (`claude`): `lead` `claude-opus-5-5-high` · high; every other role
-  `claude-sonnet-5-5-medium` · medium.
-- `Gemini 3.8 Flash ...` (`gemini-3.8-flash`): `lead` `gemini-3.8-flash-high` · high; every
-  other role `gemini-3.8-flash-medium` · medium.
-- `Gemini 4 ...`, a missing file, or any other model keeps `gemini-4`.
+  `claude-sonnet-5-5-medium` · medium (Antigravity offers only Claude 5.5).
+- `Gemini Neon ...`, `Gemini Carbon ...`, a missing file, or any other model keeps `gemini-4`
+  (`scout` on `gemini-helium-high` · high). The older `Gemini 4 ...` names still match.
 
 In Codex, if `gpt-6.3-astra` is out of quota or unavailable, fall back to `gpt-6.2-sol` · high
 for `lead` via `SOP_LEAD_MODEL=gpt-6.2-sol`.
@@ -33,6 +32,7 @@ for `lead` via `SOP_LEAD_MODEL=gpt-6.2-sol`.
 Switching to the main-thread (`worker`) model: [SKILL.md](../SKILL.md#model-assignment).
 Unknown ecosystems fall back to the Claude column. Each block also has `dispatch_model`, the
 value to pass to the runtime's dispatch call (`opus`, `sonnet`, `haiku` in Claude Code).
+Opus 5.6 and Sonnet 5.6 need Claude Code 2.1.354 or later.
 
 Overrides: `SOP_LEAD_MODEL`, `SOP_LEAD_EFFORT`,
 `SOP_WORKER_MODEL`, `SOP_WORKER_EFFORT`, `SOP_WORKER_LIGHT_MODEL`, `SOP_WORKER_LIGHT_EFFORT`,
