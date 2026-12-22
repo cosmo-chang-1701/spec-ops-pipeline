@@ -1,6 +1,6 @@
 # PR Review Checklist
 
-A Worker's diff is reviewed on the **`lead` model** (`claude-opus-5-5` · high by default),
+A Worker's diff is reviewed on the **`lead` model** (`claude-opus-5-6` · high by default),
 not on the main thread's `worker` model. Review the task diff, not the whole repo.
 
 Only review once the gates pass: `check_scope.sh` exits 0 **and** you re-ran every DoD
