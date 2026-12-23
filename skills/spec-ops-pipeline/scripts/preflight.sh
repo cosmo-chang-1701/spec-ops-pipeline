@@ -9,7 +9,7 @@
 #   leftovers   worktree.sh status, one object per task/stage worktree
 #   run         worktree.sh rundir
 #   pr          pr.sh preflight
-#   baseline    exact output of `git status --porcelain=v1 && git diff HEAD | sha256sum`
+#   baseline    exact output of `git status --porcelain=v1 && git diff HEAD -- | sha256sum`
 #               run in config.source_worktree (the step 0 baseline command)
 #   base_check  {"default_base","head","base","match"}: HEAD vs default_base in source_worktree;
 #               plus "fetch_error" when --fetch's `git fetch` failed (match may still be true
@@ -70,7 +70,7 @@ if [[ -n $src && -d $src ]]; then
     fi
   fi
   rc=0
-  (cd "$src" && git status --porcelain=v1 && git diff HEAD | sha256sum) >"$tmp/baseline.out" 2>"$tmp/baseline.err" || rc=$?
+  (cd "$src" && git status --porcelain=v1 && git diff HEAD -- | sha256sum) >"$tmp/baseline.out" 2>"$tmp/baseline.err" || rc=$?
   printf '%s' "$rc" >"$tmp/baseline.rc"
   git -C "$src" rev-parse HEAD >"$tmp/head.out" 2>"$tmp/head.err" || true
   [[ -n $base ]] && { git -C "$src" rev-parse --verify -q "$base^{commit}" >"$tmp/base.out" 2>"$tmp/base.err" || true; }

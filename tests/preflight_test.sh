@@ -33,6 +33,16 @@ printf '%s' "$out" | python3 -c 'import json,sys; sys.stdout.write(json.load(sys
 check "baseline is byte-identical to the command output" cmp "$WORK/want.txt" "$WORK/got.txt"
 check "baseline mentions the dirty file" grep -q ' M a.txt' "$WORK/got.txt"
 
+# A root file named HEAD makes `git diff HEAD` ambiguous without `--`.
+headrepo=$(make_repo headfile)
+echo x >"$headrepo/HEAD"
+git -C "$headrepo" add -A && git -C "$headrepo" commit -qm head
+echo y >>"$headrepo/HEAD"
+(cd "$headrepo" && git status --porcelain=v1 && git diff HEAD -- | sha256sum) >"$WORK/want-head.txt"
+pf "$headrepo" --agent claude 2>/dev/null |
+  python3 -c 'import json,sys; sys.stdout.write(str(json.load(sys.stdin)["baseline"]))' >"$WORK/got-head.txt"
+check "root file named HEAD: baseline is the command output" cmp "$WORK/want-head.txt" "$WORK/got-head.txt"
+
 section "base_check"
 check_eq "HEAD base matches" "$(printf '%s' "$out" | json_get '["base_check"]["match"]')" True
 mk_remote_case() {
