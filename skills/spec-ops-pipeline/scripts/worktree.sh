@@ -44,7 +44,10 @@
 #   Both: every new task/stage worktree is provisioned from the source worktree with its
 #     gitignored, untracked `.env` / `.env.*` files (copied, mode kept) and `.venv` dirs
 #     (symlinked). Disable with SOP_PROVISION=0. Paths not gitignored in the new
-#     worktree are skipped, so they never show up as changes or get committed.
+#     worktree are skipped, so they never show up as changes or get committed. A link whose
+#     pattern matches directories only (".venv/") is skipped too: ignore ".venv" instead.
+#     Configured provision paths must be repo-relative and copyMode an octal or symbolic mode;
+#     otherwise exit 2 before any worktree or branch is created.
 #
 # Optional overrides — .agents/spec-ops-pipeline.json, first readable file wins:
 #   SOP_CONFIG env  →  <toplevel>/.agents/spec-ops-pipeline.json  →  (bare layout only)
@@ -52,7 +55,8 @@
 # Keys: worktreeRoot (env SOP_WORKTREE_ROOT wins; relative to the layout anchor),
 #   pathStyle ("slug" | "branch"), defaultBase, sourceWorktree (relative to the anchor),
 #   provision ({"copy": [...], "link": [...], "copyMode": "644"} replaces auto-discovery),
-#   maxParallel (Worker cap read by the Lead, default 4), workerNotes (extra Worker rules),
+#   maxParallel (Worker cap read by the Lead, an integer >= 1, default 4; anything else is an
+#   error, exit 2), workerNotes (extra Worker rules),
 #   offerBareLayout (false = never offer migrate_to_bare.sh on a standard repo),
 #   autoMergeRisk (risk levels whose PRs the Lead merges once open and APPROVEd, a subset of
 #   ["L", "M", "H"], default ["L", "M"]; env SOP_AUTO_MERGE_RISK="L,M" or "none"),
@@ -204,46 +208,59 @@ find_user_config() {
   return 0
 }
 
-# check_config: dies (exit 2, one line) when the repo config is not a JSON object, so later
-# reads never fail with a traceback.
-check_config() {
+# Repo config, loaded once by load_config: ".<dotted.key>" -> the text `cfg` prints.
+declare -A CFG=()
+
+# load_config: reads CONFIG_FILE into CFG with one python call. Dies (exit 2, one line) when it
+# is not a JSON object, so later reads never fail with a traceback.
+load_config() {
+  CFG=()
   [[ -n $CONFIG_FILE ]] || return 0
   command -v python3 >/dev/null || die "python3 is required to read $CONFIG_FILE"
-  local err
-  err=$(python3 -c '
+  local status="" key value
+  # NUL-separated records: "ok" or an error message, then key / value pairs.
+  {
+    IFS= read -r -d '' status || true
+    while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+      CFG[$key]=$value
+    done
+  } < <(python3 - "$CONFIG_FILE" <<'PY'
 import json, sys
+
+def text(item):
+    return str(item).lower() if isinstance(item, bool) else str(item)
+
+def walk(node, prefix, out):
+    for key, value in node.items():
+        if "." in key or "\0" in key:   # not reachable as a dotted key
+            continue
+        path = prefix + "." + key
+        items = [] if value is None else value if isinstance(value, list) else [value]
+        out += [path, "".join(text(i).replace("\0", "") + "\n" for i in items)]
+        if isinstance(value, dict):
+            walk(value, path, out)
+
 try:
     with open(sys.argv[1]) as f:
-        ok = isinstance(json.load(f), dict)
-except (OSError, ValueError) as e:
-    sys.exit(str(e))
-if not ok:
-    sys.exit("not a JSON object")' "$CONFIG_FILE" 2>&1) || die "cannot read $CONFIG_FILE: $err"
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    records = ["ok"]
+    walk(data, "", records)
+    payload = "".join(r + "\0" for r in records).encode("utf-8", "surrogateescape")
+except Exception as e:
+    payload = (" ".join(str(e).split()) + "\0").encode("utf-8", "replace")
+sys.stdout.buffer.write(payload)
+PY
+)
+  [[ $status == ok ]] || die "cannot read $CONFIG_FILE: ${status:-python3 failed}"
 }
 
 # cfg <dotted.key>: prints a scalar, or one line per list item; nothing if unset.
-cfg() {
-  [[ -n $CONFIG_FILE ]] || return 0
-  command -v python3 >/dev/null || die "python3 is required to read $CONFIG_FILE"
-  python3 - "$CONFIG_FILE" "$1" <<'PY'
-import json, sys
-node = json.load(open(sys.argv[1]))
-for part in sys.argv[2].split("."):
-    node = node.get(part) if isinstance(node, dict) else None
-if node is None:
-    sys.exit(0)
-for item in node if isinstance(node, list) else [node]:
-    print(str(item).lower() if isinstance(item, bool) else item)
-PY
-}
+cfg() { printf '%s' "${CFG[".$1"]-}"; }
 
 # cfg_has <key>: succeeds if the repo config sets the top-level key (even to an empty value).
-cfg_has() {
-  [[ -n $CONFIG_FILE ]] || return 1
-  command -v python3 >/dev/null || die "python3 is required to read $CONFIG_FILE"
-  python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])) else 1)' \
-    "$CONFIG_FILE" "$1"
-}
+cfg_has() { [[ -n ${CFG[".$1"]+set} ]]; }
 
 # Prints the path of the worktree checked out on branch $1 (bare entry excluded).
 worktree_on_branch() {
@@ -277,7 +294,7 @@ inspect_repo() {
   fi
 
   find_config
-  check_config
+  load_config
   PATH_STYLE=$(cfg pathStyle)
   if [[ -z $PATH_STYLE ]]; then
     if [[ $LAYOUT == bare ]]; then PATH_STYLE=branch; else PATH_STYLE=slug; fi
@@ -437,18 +454,30 @@ provision_lists() {
     PROVISION_FROM=auto
     [[ -n $SOURCE_WORKTREE && -d $SOURCE_WORKTREE ]] || return 0
     # Ignored, untracked paths; --directory collapses ignored dirs (so .venv is one entry).
-    while IFS= read -r rel; do
+    while IFS= read -r -d '' rel; do
       rel=${rel%/} name=${rel##*/}
       case $name in
         .venv)       [[ -d $SOURCE_WORKTREE/$rel ]] && LINKS+=("$rel") ;;
         .env|.env.*) [[ -f $SOURCE_WORKTREE/$rel ]] && COPIES+=("$rel") ;;
       esac
-    done < <(git -C "$SOURCE_WORKTREE" ls-files --others --ignored --exclude-standard --directory 2>/dev/null)
+    done < <(git -C "$SOURCE_WORKTREE" ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null)
   fi
   if [[ -z $SOURCE_WORKTREE || ! -d $SOURCE_WORKTREE ]] && ((${#COPIES[@]} + ${#LINKS[@]})); then
     PROVISION_FROM=no-source
   fi
   return 0
+}
+
+# check_provision: dies (exit 2) on a configured provision path or copyMode that could only fail
+# halfway through. Call after provision_lists.
+check_provision() {
+  local rel clause='([ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=]0*[0-7]{1,4})'
+  [[ $PROVISION_FROM != auto && $PROVISION_FROM != disabled ]] || return 0
+  for rel in "${COPIES[@]}" "${LINKS[@]}"; do
+    [[ $rel != /* && /$rel/ != */../* ]] || die "provision path must be repo-relative: $rel"
+  done
+  [[ -z $COPY_MODE || $COPY_MODE =~ ^0*[0-7]{1,4}$ || $COPY_MODE =~ ^$clause(,$clause)*$ ]] ||
+    die "provision.copyMode must be an octal or symbolic mode (got '$COPY_MODE' in $CONFIG_FILE)"
 }
 
 # provision <worktree>: copy / symlink gitignored local files from the source worktree.
@@ -457,6 +486,7 @@ provision() {
   local wt=$1 rel
   PROVISIONED=""
   provision_lists
+  check_provision
   if [[ $PROVISION_FROM == no-source ]]; then
     warn "provision skipped: no source worktree found (set \"sourceWorktree\" in .agents/spec-ops-pipeline.json)"
     return 0
@@ -468,17 +498,23 @@ provision() {
 
 provision_one() {
   local how=$1 wt=$2 rel=$3 mode=$4 src dest
-  [[ $rel != /* && /$rel/ != */../* ]] || die "provision path must be repo-relative: $rel"
+  # `ln -s` fails on a destination ending in a slash, and "dir/" would match a dir-only pattern.
+  while [[ $how == link && $rel == */ ]]; do rel=${rel%/}; done
   src="$SOURCE_WORKTREE/$rel" dest="$wt/$rel"
   if [[ ! -e $src ]]; then warn "provision: $src not found, skipped"; return 0; fi
   if [[ -e $dest || -L $dest ]]; then warn "provision: $rel already exists, left as is"; return 0; fi
   if ! git -C "$wt" check-ignore -q "$rel"; then
-    warn "provision: $rel is not gitignored in $wt, skipped"
+    # A pattern with a trailing slash ignores the directory but not a symlink to it.
+    if [[ $how == link && -d $src ]] && git -C "$wt" check-ignore -q "$rel/"; then
+      warn "provision: $rel is ignored only as a directory in $wt, so a link to it would not be; skipped (ignore \"${rel##*/}\" without the trailing slash)"
+    else
+      warn "provision: $rel is not gitignored in $wt, skipped"
+    fi
     return 0
   fi
   mkdir -p "$(dirname "$dest")"
   case $how in
-    copy) cp -pR "$src" "$dest"; [[ -z $mode ]] || chmod "$mode" "$dest" ;;
+    copy) cp -pR "$src" "$dest"; [[ -z $mode ]] || chmod -- "$mode" "$dest" ;;
     link) ln -s "$src" "$dest" ;;
   esac
   PROVISIONED+="${PROVISIONED:+,}\"$(json_escape "$how:$rel")\""
@@ -642,6 +678,9 @@ def risk_levels():
         fail(f"autoMergeRisk must be a list of {', '.join(RISKS)} (got {json.dumps(value)} from {where})")
     return [r for r in RISKS if r in value]
 
+max_parallel = data.get("maxParallel", 4)
+if not isinstance(max_parallel, int) or isinstance(max_parallel, bool) or max_parallel < 1:
+    fail(f"maxParallel must be an integer >= 1 (got {json.dumps(max_parallel)} from {origin['maxParallel']})")
 auto_merge_risk = risk_levels()
 merge_method = choice("mergeMethod", "SOP_MERGE_METHOD", env_merge_method,
                       ("squash", "merge", "rebase"), "squash")
@@ -675,7 +714,7 @@ print(json.dumps({
         "link": [p for p in links.splitlines() if p],
         "copy_mode": copy_mode or "preserve",
     },
-    "max_parallel": data.get("maxParallel", 4),
+    "max_parallel": max_parallel,
     "worker_notes": data.get("workerNotes", []),
     "offer_bare_migration": offer_bare,
     "auto_merge_risk": auto_merge_risk,
@@ -705,6 +744,8 @@ cmd_create() {
   git show-ref --verify --quiet "refs/heads/$branch" && die "branch '$branch' already exists"
   resolve_path task "$slug"
   [[ -e $WORKTREE_PATH ]] && die "target path already exists: $WORKTREE_PATH"
+  provision_lists
+  check_provision
 
   mkdir -p "$(dirname "$WORKTREE_PATH")"
   git worktree add --quiet -b "$branch" "$WORKTREE_PATH" "$base_sha" >&2
@@ -714,8 +755,8 @@ cmd_create() {
 }
 
 cmd_integrate() {
-  local id=${1:-} base="" base_sha branch b conflicts merged_json=""
-  local -a branches=()
+  local id=${1:-} base="" base_sha branch b file merged_json=""
+  local -a branches=() conflicts=()
   validate_slug "$id"; shift
   while (($#)); do
     case $1 in
@@ -736,6 +777,8 @@ cmd_integrate() {
   done
   resolve_path stage "$id"
   [[ -e $WORKTREE_PATH ]] && die "target path already exists: $WORKTREE_PATH"
+  provision_lists
+  check_provision
 
   mkdir -p "$(dirname "$WORKTREE_PATH")"
   git worktree add --quiet -b "$branch" "$WORKTREE_PATH" "$base_sha" >&2
@@ -744,9 +787,14 @@ cmd_integrate() {
 
   for b in "${branches[@]}"; do
     if ! git -C "$WORKTREE_PATH" merge --quiet --no-ff --no-edit "$b" >&2; then
-      conflicts=$(git -C "$WORKTREE_PATH" diff --name-only --diff-filter=U)
+      conflicts=()
+      while IFS= read -r -d '' file; do conflicts+=("$file"); done \
+        < <(git -C "$WORKTREE_PATH" diff -z --name-only --diff-filter=U)
       git -C "$WORKTREE_PATH" merge --abort >/dev/null 2>&1 || true
-      [[ -n $conflicts ]] && printf 'CONFLICT  %s\n' $conflicts
+      for file in "${conflicts[@]}"; do
+        [[ $file != *[[:cntrl:]]* ]] || printf -v file '%q' "$file"
+        printf 'CONFLICT  %s\n' "$file"
+      done
       printf 'worktree: merging %s into %s failed; worktree kept at %s (merged so far: [%s])\n' \
         "$b" "$branch" "$WORKTREE_PATH" "$merged_json" >&2
       exit 1

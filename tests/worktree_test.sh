@@ -303,18 +303,16 @@ case $1 in
     fi
     exit 0 ;;
   info)
-    [[ -z ${DOCKER_INFO_SLEEP:-} ]] || sleep "$DOCKER_INFO_SLEEP"
+    [[ -z ${DOCKER_INFO_SLEEP:-} ]] || exec sleep "$DOCKER_INFO_SLEEP"
     [[ ${DOCKER_INFO_RC:-0} -eq 0 ]] || exit "$DOCKER_INFO_RC"
     cat "$DOCKER_POOLS" 2>/dev/null || echo null ;;
   network)
     case $2 in
       ls)
         [[ ${DOCKER_NETLS_RC:-0} -eq 0 ]] || { echo "ls boom" >&2; exit "$DOCKER_NETLS_RC"; }
-        python3 -c 'import json,sys
-proj = sys.argv[1]
-for n in json.load(open(sys.argv[2])):
-    if not proj or (n.get("Labels") or {}).get("com.docker.compose.project") == proj:
-        print(n["Name"])' "$proj" "$DOCKER_NETS" ;;
+        grep -o '"Name": "[^"]*", "Labels": {[^}]*}' "$DOCKER_NETS" |
+          { if [[ -n $proj ]]; then grep -F "\"com.docker.compose.project\": \"$proj\"}"; else cat; fi; } |
+          sed 's/^"Name": "\([^"]*\)".*/\1/' ;;
       inspect)
         if [[ ${DOCKER_NETINSPECT_RC:-0} -ne 0 || ( -e $DOCKER_NETS.rmd && -n ${DOCKER_INSPECT_RC_AFTER_RM:-} ) ]]; then
           echo "inspect boom" >&2; exit "${DOCKER_NETINSPECT_RC:-$DOCKER_INSPECT_RC_AFTER_RM}"
@@ -541,11 +539,10 @@ check "worktree removed" test ! -e "$repo/slow/one"
 section "remove: reclaim networks"
 # net_json <name> <project|-> [subnet]  ->  one network object
 net_json() {
-  python3 -c 'import json,sys
-n, p, s = sys.argv[1:4]
-o = {"Name": n, "Labels": {"com.docker.compose.project": p} if p != "-" else {},
-     "IPAM": {"Config": [{"Subnet": s}] if s else None}}
-print(json.dumps(o))' "$1" "$2" "${3:-}"
+  local labels='{}' config=null
+  [[ $2 == - ]] || labels="{\"com.docker.compose.project\": \"$2\"}"
+  [[ -z ${3:-} ]] || config="[{\"Subnet\": \"$3\"}]"
+  printf '{"Name": "%s", "Labels": %s, "IPAM": {"Config": %s}}' "$1" "$labels" "$config"
 }
 set_nets() { local IFS=,; echo "[$*]" >"$DOCKER_NETS"; }
 net_exists() { grep -q "\"Name\": \"$1\"" "$DOCKER_NETS"; }
@@ -697,7 +694,7 @@ out=$(pool)
 check_eq "pool: compose config fails -> per_worktree null" "$(pjson 'd["per_worktree"]' <<<"$out")" null
 rm "$src/compose.yaml"
 
-out=$(DOCKER_INFO_SLEEP=3 SOP_DOCKER_TIMEOUT=1 pool); rc=$?
+out=$(DOCKER_INFO_SLEEP=20 SOP_DOCKER_TIMEOUT=0.3 pool); rc=$?
 check_eq "pool: hung daemon -> docker false" "$rc $(pjson '[d["docker"], d["reason"]]' <<<"$out")" '0 [false, "docker daemon not responding"]'
 
 out=$(SOP_DOCKER_TIMEOUT=0 pool); rc=$?
@@ -754,6 +751,150 @@ check_eq "pool --prune: discovery fails -> error, nothing removed" "$rc $(pjson 
 out=$(DOCKER_INSPECT_RC_AFTER_RM=1 perr --prune 2>/dev/null); rc=$?
 check_eq "pool --prune: recount fails -> error with pruned" "$rc $(pjson '[d["error"], d["pruned"], "used" in d]' <<<"$out")" '0 ["docker network inspect failed: inspect boom", ["orph_default"], false]'
 rm -f "$DOCKER_NETS.rmd"
+
+section "integrate: conflict"
+c=$(make_repo conflict)
+cw() { (cd "$c" && bash "$W" "$@"); }
+accent=$(printf '\303\251.txt')
+for s in first second; do
+  t=$(cw create "$s" 2>/dev/null | json_get '["worktree_path"]'); need_path "$t"
+  if [[ $s == first ]]; then echo first >"$t/first.txt"
+  else for f in "my file.txt" "$accent" $'tab\there'; do echo "$s" >"$t/$f"; done
+  fi
+  git -C "$t" add -A && git -C "$t" commit -qm "$s"
+done
+t=$(cw create third 2>/dev/null | json_get '["worktree_path"]'); need_path "$t"
+for f in "my file.txt" "$accent" $'tab\there'; do echo third >"$t/$f"; done
+git -C "$t" add -A && git -C "$t" commit -qm third
+out=$(cw integrate 1 --base HEAD sop/first sop/second sop/third 2>"$WORK/integrate.err"); rc=$?
+s=$(cw path x | json_get '["worktree_path"]'); s=${s%/x}/_stage-1
+check_eq "conflict: exit 1" "$rc" 1
+check_eq "conflict: one line per file, quoted only for control characters" "$(LC_ALL=C sort <<<"$out")" \
+  "$(printf 'CONFLICT  %s\n' "my file.txt" "$(printf '%q' $'tab\there')" "$accent" | LC_ALL=C sort)"
+check "conflict: worktree kept" test -d "$s"
+check "conflict: no merge left in progress" bash -c "! git -C '$s' rev-parse -q --verify MERGE_HEAD"
+check_eq "conflict: worktree clean" "$(git -C "$s" status --porcelain)" ""
+check "conflict: earlier branches merged" test -f "$s/first.txt" -a -f "$s/my file.txt"
+check "conflict: merged branches reported" grep -qF 'merged so far: ["sop/first","sop/second"]' "$WORK/integrate.err"
+
+section "provision: configured copy / link / copyMode"
+p=$(make_repo prov)
+pw() { (cd "$p" && SOP_CONFIG=$WORK/prov.json bash "$W" "$@"); }
+printf 'secret\nshared\n' >>"$p/.git/info/exclude"
+echo s >"$p/secret" && chmod 600 "$p/secret" && mkdir "$p/shared" && echo d >"$p/shared/f"
+echo '{"provision": {"copy": ["secret"], "link": ["shared"], "copyMode": "640"}}' >"$WORK/prov.json"
+t=$(pw create octal 2>/dev/null | json_get '["worktree_path"]'); need_path "$t"
+check "copy: a regular file" test -f "$t/secret" -a ! -L "$t/secret"
+check_eq "copyMode: octal applied" "$(stat -c %a "$t/secret")" 640
+check_eq "link: points at the source" "$(readlink "$t/shared")" "$p/shared"
+check_eq "provisioned files never show as changes" "$(git -C "$t" status --porcelain)" ""
+echo '{"provision": {"copy": ["secret"], "copyMode": "u=r,go="}}' >"$WORK/prov.json"
+t=$(pw create symbolic 2>/dev/null | json_get '["worktree_path"]'); need_path "$t"
+check_eq "copyMode: symbolic applied" "$(stat -c %a "$t/secret")" 400
+for case in '=644 644 opeq' '+111 711 opplus'; do
+  read -r mode want slug <<<"$case"
+  echo "{\"provision\": {\"copy\": [\"secret\"], \"copyMode\": \"$mode\"}}" >"$WORK/prov.json"
+  t=$(pw create "$slug" 2>/dev/null | json_get '["worktree_path"]'); need_path "$t"
+  check_eq "copyMode: $mode applied" "$(stat -c %a "$t/secret")" "$want"
+done
+echo '{"provision": {"link": ["shared/"]}}' >"$WORK/prov.json"
+t=$(pw create slashed 2>/dev/null | json_get '["worktree_path"]'); need_path "$t"
+check_eq "link with a trailing slash: linked" "$(readlink "$t/shared")" "$p/shared"
+check_eq "link with a trailing slash: config output unchanged" \
+  "$(pw config | json_get '["provision"]["link"]')" "['shared/']"
+
+section "provision: bad path or copyMode leaves nothing behind"
+git -C "$p" branch -q topic && git -C "$p" worktree add -q "$WORK/prov-topic" topic
+echo t >"$WORK/prov-topic/t.txt" && git -C "$WORK/prov-topic" add t.txt && git -C "$WORK/prov-topic" commit -qm t
+for bad in '{"copy": ["../x"]}' '{"copy": ["/etc/hosts"]}' '{"link": ["a/../../x"]}' \
+  '{"copy": ["secret"], "copyMode": "999"}' '{"copy": ["secret"], "copyMode": "rw"}' \
+  '{"copy": ["secret"], "copyMode": true}'; do
+  echo "{\"provision\": $bad}" >"$WORK/prov.json"
+  pw create bad >/dev/null 2>&1; rc=$?
+  pw integrate 2 --base HEAD topic >/dev/null 2>&1; rc2=$?
+  check_eq "$bad: create and integrate exit 2" "$rc $rc2" "2 2"
+  check "$bad: no branch" bash -c "[[ -z \$(git -C '$p' branch --list sop/bad sop-stage/2) ]]"
+  check "$bad: no worktree" test ! -e "$WORK/worktrees/prov/bad" -a ! -e "$WORK/worktrees/prov/_stage-2"
+  rm "$WORK/prov-topic/secret" 2>/dev/null
+  pw provision "$WORK/prov-topic" >/dev/null 2>&1; rc=$?
+  check_eq "$bad: provision exits 2" "$rc" 2
+  check "$bad: provision copies nothing" test ! -e "$WORK/prov-topic/secret"
+done
+
+section "provision: non-ASCII paths"
+dir=$(printf '\303\251')
+mkdir "$p/$dir" && echo x >"$p/$dir/t" && git -C "$p" add "$dir" && git -C "$p" commit -qm dir
+echo S=1 >"$p/$dir/.env"
+t=$( (cd "$p" && bash "$W" create accented 2>/dev/null) | json_get '["worktree_path"]'); need_path "$t"
+check "non-ASCII: .env provisioned" test -f "$t/$dir/.env"
+
+section "provision: .venv/ matches directories only"
+mkdir -p "$p/.venv"
+err=$( (cd "$p" && bash "$W" create venv) 2>&1 >/dev/null); rc=$?
+check_eq ".venv/: exit 0" "$rc" 0
+check ".venv/: no link" test ! -e "$WORK/worktrees/prov/venv/.venv" -a ! -L "$WORK/worktrees/prov/venv/.venv"
+check ".venv/: says why and suggests the pattern" \
+  grep -qF 'ignored only as a directory' <<<"$err"
+check ".venv/: names the pattern without the slash" grep -qF '".venv" without the trailing slash' <<<"$err"
+echo '{"provision": {"link": [".venv/"]}}' >"$WORK/prov.json"
+err=$(pw create venv-configured 2>&1 >/dev/null); rc=$?
+check_eq "configured .venv/: exit 0" "$rc" 0
+check "configured .venv/: no link" test ! -e "$WORK/worktrees/prov/venv-configured/.venv" -a ! -L "$WORK/worktrees/prov/venv-configured/.venv"
+check "configured .venv/: directory-only message" grep -qF 'ignored only as a directory' <<<"$err"
+
+section "config: maxParallel"
+for bad in 0 -1 1.5 '"2"' true null; do
+  echo "{\"maxParallel\": $bad}" >"$WORK/prov.json"
+  err=$(pw config 2>&1 >/dev/null); rc=$?
+  check_eq "maxParallel $bad: exit 2" "$rc" 2
+  check "maxParallel $bad: names the repo config" grep -qF "$WORK/prov.json" <<<"$err"
+done
+echo '{"maxParallel": 0}' >"$WORK/prov.json"
+err=$( (cd "$p" && SOP_USER_CONFIG=$WORK/prov.json bash "$W" config) 2>&1 >/dev/null); rc=$?
+check_eq "user maxParallel 0: exit 2" "$rc" 2
+check "user maxParallel 0: names the user config" grep -qF "from $WORK/prov.json" <<<"$err"
+echo '{"maxParallel": 1}' >"$WORK/prov.json"
+check_eq "maxParallel 1 accepted" "$(pw config | json_get '["max_parallel"]')" 1
+
+section "create: rejected arguments"
+for bad in Upper -lead a_b 'a/b' ''; do
+  pw create "$bad" >/dev/null 2>&1; rc=$?
+  check_eq "invalid slug '$bad': exit 2" "$rc" 2
+done
+echo '{}' >"$WORK/prov.json"
+git -C "$p" branch -q sop/taken
+err=$(pw create taken 2>&1); rc=$?
+check_eq "existing branch: exit 2" "$rc" 2
+check "existing branch: reported" grep -q "already exists" <<<"$err"
+mkdir -p "$WORK/worktrees/prov/occupied"
+err=$(pw create occupied 2>&1); rc=$?
+check_eq "existing path: exit 2" "$rc" 2
+check "existing path: reported" grep -q "target path already exists" <<<"$err"
+check "existing path: no branch" bash -c "[[ -z \$(git -C '$p' branch --list sop/occupied) ]]"
+err=$(pw create based --base no-such-ref 2>&1); rc=$?
+check_eq "bad base: exit 2" "$rc" 2
+check "bad base: reported" grep -q "base ref 'no-such-ref' not found" <<<"$err"
+check "bad base: no branch" bash -c "[[ -z \$(git -C '$p' branch --list sop/based) ]]"
+
+section "sync: fetch failure"
+mv "$WORK/prov.up" "$WORK/prov.gone"
+before=$(git -C "$p" rev-parse HEAD)
+out=$(pw sync 2>/dev/null); rc=$?
+check_eq "fetch failure: exit 1" "$rc" 1
+check_eq "fetch failure: reason" "$(json_get '["reason"]' <<<"$out")" "cannot fetch origin/main"
+check_eq "fetch failure: HEAD unchanged" "$(git -C "$p" rev-parse HEAD)" "$before"
+
+section "wt.sh add: base, invalid name, existing target"
+(cd "$repo" && bash "$WT" add feat/based origin/main~1 >/dev/null 2>&1); rc=$?
+check_eq "add with a base: exit 0" "$rc" 0
+check_eq "add with a base: starts there" "$(git -C "$repo/feat/based" rev-parse HEAD)" \
+  "$(git -C "$repo/main" rev-parse origin/main~1)"
+(cd "$repo" && bash "$WT" add 'bad..name' >/dev/null 2>&1); rc=$?
+check_eq "invalid name: exit 2" "$rc" 2
+mkdir -p "$repo/occupied"
+(cd "$repo" && bash "$WT" add occupied >/dev/null 2>&1); rc=$?
+check_eq "existing target: exit 2" "$rc" 2
+check "existing target: no branch" bash -c "! git -C '$repo/main' show-ref --verify -q refs/heads/occupied"
 
 section "usage"
 out=$(cd "$repo" && bash "$W" 2>&1 >/dev/null); rc=$?
