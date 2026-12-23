@@ -76,7 +76,8 @@ snapshot() {
 # Populates: REPO BRANCH DEFAULT_BRANCH WT BARE TMP DIRTY BLOCKERS WARNINGS LINKED_OLD LINKED_NEW
 #            ROOT_LINKS
 inspect() {
-  local common git_dir path branch prunable locked head rel entry f name
+  local common git_dir path branch dup broken prunable locked head entry f name
+  local skipped=()
   BLOCKERS=() WARNINGS=() LINKED_OLD=() LINKED_NEW=() ROOT_LINKS=()
   BRANCH="" DEFAULT_BRANCH="" WT="" DIRTY=false
   common=$(git rev-parse --path-format=absolute --git-common-dir)
@@ -139,26 +140,53 @@ inspect() {
   done
   shopt -u dotglob nullglob
 
-  # Every field is non-empty (read collapses adjacent tabs); path is last so it may hold tabs.
-  while IFS=$'\t' read -r prunable locked head branch path; do
-    if [[ $branch == "$BRANCH_PREFIX"* || $branch == "$STAGE_PREFIX"* ]]; then
+  # Porcelain is read by line, so a newline inside a path cuts it. A linked worktree's record
+  # is sound only if `HEAD <hex>` directly follows `worktree <path>` and no other HEAD line
+  # appears. A `prunable` line is trusted only after that single HEAD (else it may be path text).
+  # Every field is non-empty (read collapses adjacent tabs); path is last so it may hold tabs,
+  # and ends in a `|` sentinel so that read does not strip a trailing one.
+  while IFS=$'\t' read -r dup broken prunable locked head branch path; do
+    path=${path%|}
+    if ((dup)); then
+      BLOCKERS+=("git lists the worktree path $path twice (a path containing a newline, or stale duplicate entries); inspect 'git worktree list' and move or remove that worktree first (git worktree prune clears stale duplicates, but drops every stale entry, not only this one)")
+    elif [[ $branch == "$BRANCH_PREFIX"* || $branch == "$STAGE_PREFIX"* ]]; then
       BLOCKERS+=("worktree of an earlier spec-ops-pipeline run still exists: $path ($branch); finish or remove it first")
-    elif ((prunable)) || [[ ! -d $path ]]; then
+    elif ((prunable)); then
       warn_stale "$path" "$branch" "$head" "$locked"
-    else
-      LINKED_OLD+=("$path")
-      if [[ $path == "$REPO"/* && -n $WT ]]; then LINKED_NEW+=("$WT/${path#"$REPO"/}")
-      else LINKED_NEW+=("$path")
+      skipped+=("$path")
+    elif ((broken)); then
+      BLOCKERS+=("a worktree path contains a newline (it starts with $path); move it to a path without one (git worktree move) or remove it first")
+    elif [[ -e $path/.git || -L $path/.git ]]; then
+      if [[ ! -f $path/.git ]]; then
+        BLOCKERS+=("$path/.git is not a regular file (a clone or another repository at a registered worktree path?); move that directory elsewhere first")
+      elif foreign_gitfile "$path" "$common"; then
+        BLOCKERS+=("$path/.git belongs to another repository, which git worktree repair would overwrite; move that directory elsewhere first")
+      else
+        LINKED_OLD+=("$path")
+        LINKED_NEW+=("$(new_path "$path")")
       fi
+    elif ((locked)); then
+      warn_stale "$path" "$branch" "$head" "$locked"
+      skipped+=("$path")
+    else
+      BLOCKERS+=("worktree directory $path was not found, yet git calls it neither prunable nor locked; check it with 'git worktree list' first")
     fi
   done < <(git -C "$REPO" worktree list --porcelain | awk '
-    function flush() { if (n > 1 && path != "") print prunable "\t" locked "\t" head "\t" branch "\t" path }
-    /^worktree / { flush(); n++; path = substr($0, 10); branch = "(detached)"; head = "(unknown)"; prunable = locked = 0; next }
-    /^HEAD /     { head = substr($0, 6); next }
+    function flush() {
+      if (path == "") return
+      dup = seen[path]++ ? 1 : 0
+      broken = (first && heads == 1) ? 0 : 1
+      if (heads != 1) prunable = 0
+      if (n > 1) print dup "\t" broken "\t" prunable "\t" locked "\t" head "\t" branch "\t" path "|"
+    }
+    /^worktree / { flush(); n++; path = substr($0, 10); branch = "(detached)"; head = "(unknown)"
+                   prunable = locked = first = heads = 0; line = NR; next }
+    /^HEAD /     { head = substr($0, 6); heads++; if (NR == line + 1 && head ~ /^[0-9a-f]+$/) first = 1; next }
     /^branch /   { branch = substr($0, 8); sub(/^refs\/heads\//, "", branch); next }
     /^locked/    { locked = 1; next }
-    /^prunable/  { prunable = 1; next }
+    /^prunable/  { if (heads) prunable = 1; next }
     END          { flush() }')
+  ((${#LINKED_OLD[@]} == 0)) || check_skipped "${skipped[@]}"
 
   ((${#BLOCKERS[@]})) && return 0
   [[ -z $(git -C "$REPO" status --porcelain=v1) ]] || DIRTY=true
@@ -168,12 +196,64 @@ inspect() {
   collect_warnings
 }
 
+# foreign_gitfile <worktree> <common git dir>: true if <worktree>/.git resolves to an existing
+# git dir of another repository. Read by hand: git refuses repositories owned by other users.
+foreign_gitfile() {
+  local dir other
+  dir=$(sed -n '1s/^gitdir: //p' "$1/.git" 2>/dev/null) || return 1
+  [[ -n $dir ]] || return 1
+  [[ $dir == /* ]] || dir=$1/$dir
+  [[ -d $dir ]] || return 1
+  if [[ -f $dir/commondir ]]; then
+    other=$(<"$dir/commondir")
+    [[ $other == /* ]] || other=$dir/$other
+    dir=$other
+  fi
+  [[ -d $dir && ! $dir -ef $2 ]]
+}
+
+# check_skipped <path>...: `git worktree repair` also visits every registered worktree, not only
+# its arguments, so an entry that is left out must be one it cannot fail on or damage.
+check_skipped() {
+  local path
+  for path; do
+    [[ -e $path || -L $path ]] || continue
+    if [[ ! -d $path ]]; then
+      BLOCKERS+=("skipped worktree entry $path is not a directory, which makes git worktree repair fail; move it aside")
+    elif [[ -e $path/.git ]]; then
+      continue
+    elif [[ $path == "$REPO"/* ]]; then
+      BLOCKERS+=("skipped worktree entry $path is inside the repository and has no .git file; move that directory out of the repository first")
+    elif [[ ! -w $path || ! -x $path ]]; then
+      BLOCKERS+=("skipped worktree entry $path is a directory you cannot write to, so git worktree repair would fail; make it writable or move it aside")
+    fi
+  done
+}
+
+# new_path <path>: where a linked worktree ends up (one inside the repo moves into $WT).
+new_path() {
+  if [[ $1 == "$REPO"/* && -n $WT ]]; then printf '%s' "$WT/${1#"$REPO"/}"
+  else printf '%s' "$1"
+  fi
+}
+
 # warn_stale <path> <branch> <head> <locked 0|1>: an entry that is left as it is.
 warn_stale() {
-  local path=$1 note=""
+  local path=$1 note="" git_c moved repair
   [[ $2 != "(detached)" ]] || note=" (detached HEAD $3)"
   if (($4)); then
-    WARNINGS+=("locked worktree $path$note is missing; it may be on unmounted media, so do not prune it if it can come back; after remounting run: git -C ${WT:-$REPO/<branch>} worktree repair $path")
+    if [[ -n $WT ]]; then printf -v git_c '%q' "$WT"
+    else printf -v git_c '%q/<branch>' "$REPO"
+    fi
+    printf -v repair 'git -C %s worktree repair %q' "$git_c" "$path"
+    moved=$(new_path "$path")
+    if [[ $moved == "$path" ]]; then
+      repair="after remounting run: $repair"
+    else
+      printf -v repair 'after remounting, repair the path where it reappears: %s or git -C %s worktree repair %q' \
+        "$repair" "$git_c" "$moved"
+    fi
+    WARNINGS+=("locked worktree $path$note is missing; it may be on unmounted media, so do not prune it if it can come back; $repair (git may leave a .git file in the unmounted directory; it can be deleted before remounting)")
   else
     WARNINGS+=("stale worktree entry $path$note (git worktree prune removes it)")
   fi
@@ -210,20 +290,23 @@ collect_warnings() {
 # to $WT: $REPO itself is a skill directory there (<dir>/<name>/SKILL.md), or a symlink there
 # resolves into $REPO (e.g. a skill installed with `ln -s <repo> ~/.claude/skills/<name>`).
 collect_skill_warnings() {
-  local real dir link target
+  local real dir link target cmd
   real=$(realpath "$REPO")
   for dir in "$HOME"/.claude/skills "$HOME"/.agents/skills "$HOME"/.codex/skills \
              "$HOME"/.gemini/skills "$HOME"/.gemini/config/skills; do
     [[ -d $dir ]] || continue
     target=$(realpath "$dir")
-    [[ -f $REPO/SKILL.md && $(dirname "$real") == "$target" ]] &&
-      WARNINGS+=("$REPO is itself a skill in $dir; its SKILL.md moves to $WT/SKILL.md and agents no longer load it from $REPO (move the repo out of $dir, then: ln -s <new repo path>/$BRANCH $REPO)")
+    if [[ -f $REPO/SKILL.md && $(dirname "$real") == "$target" ]]; then
+      printf -v cmd 'ln -s <new repo path>/%q %q' "$BRANCH" "$REPO"
+      WARNINGS+=("$REPO is itself a skill in $dir; its SKILL.md moves to $WT/SKILL.md and agents no longer load it from $REPO (move the repo out of $dir, then: $cmd)")
+    fi
     [[ $target == "$real" || $target == "$real"/* ]] && continue   # moves along with the repo
     for link in "$dir"/*; do
       [[ -L $link ]] || continue
       target=$(realpath -m "$link")
       [[ $target == "$real" || $target == "$real"/* ]] || continue
-      WARNINGS+=("skill symlink $link points into $REPO and breaks after converting; re-point it: ln -sfn $WT${target#"$real"} $link")
+      printf -v cmd 'ln -sfn %q %q' "$WT${target#"$real"}" "$link"
+      WARNINGS+=("skill symlink $link points into $REPO and breaks after converting; re-point it: $cmd")
     done
   done
 }
