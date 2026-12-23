@@ -12,10 +12,14 @@
 #                                             # remove worktree; delete branch only if merged into
 #                                             # the source worktree's HEAD (the upstream does not
 #                                             # count), or with --pr-merged (its PR is merged, e.g.
-#                                             # squashed). A worktree whose directory is gone is
-#                                             # cleaned up (its entry only); exit 2, nothing
-#                                             # removed, if it is locked, or if the directory is
-#                                             # there but its .git is missing or broken
+#                                             # squashed). A stage branch rebuildable from its
+#                                             # task branches is deleted too. A worktree whose
+#                                             # directory is gone is cleaned up (its entry only).
+#                                             # Exit 2, nothing removed, if it is locked (also
+#                                             # when its directory exists), if two entries share
+#                                             # its path, or if the directory is there but its
+#                                             # .git is missing or broken or it belongs to
+#                                             # another worktree
 #   worktree.sh remove --stage <id> [--force] [--pr-merged]
 #                                             # same, for a stage integration worktree
 #   worktree.sh list                          # list task + stage worktrees (JSON lines, "kind")
@@ -89,7 +93,8 @@
 # services `docker compose run` leaves behind. A project that also has containers started
 # elsewhere (a name shared with the main checkout) is left running. Disable with
 # SOP_COMPOSE_DOWN=0; without docker or a reachable daemon this step is skipped.
-# Where `timeout` exists, `docker ps` is bounded by SOP_DOCKER_TIMEOUT (seconds, default 30) and
+# Where `timeout` exists, each Docker query (`docker ps`; every one in `pool`) is bounded by
+# SOP_DOCKER_TIMEOUT (seconds, default 30) and
 # each `compose down` by SOP_COMPOSE_DOWN_TIMEOUT (default 120); decimals are allowed, anything
 # but a positive number means the default. On timeout `remove` warns and continues.
 # It then removes the leftover Compose networks (`docker network rm`) of those projects, of
@@ -109,7 +114,7 @@
 # `docker compose config` fails. Orphans are Compose networks whose project has no
 # container in any state and with no container attached. `free` is an upper bound: Docker
 # also skips slots that overlap host routes or VPN interfaces. Without docker or a reachable
-# (or responding, SOP_DOCKER_TIMEOUT seconds, default 30) daemon:
+# (or responding, SOP_DOCKER_TIMEOUT seconds per Docker query, default 30) daemon:
 # {"docker":false,"reason":"..."}, still exit 0. When Docker data cannot be read or
 # parsed (network ls/inspect fails or is not a JSON list, no valid default-address-pools entry)
 # it prints {"docker":true,"error":"...","pruned":[...]} instead, no counts, still exit 0;
@@ -409,6 +414,12 @@ worktree_lock() {
     on && /^locked/ { print }'
 }
 
+# Succeeds if more than one worktree entry has the path $1 (e.g. one worktree moved onto
+# another's path and repaired): which of them a removal would hit is then not the caller's choice.
+worktree_path_shared() {
+  (($(git worktree list --porcelain | grep -cxF "worktree $1" || true) > 1))
+}
+
 # Succeeds if <dir>/.git and this repository's admin dir for it point at each other. Plain file
 # reads: `git -C` on a directory without a valid .git would act on an enclosing repository.
 worktree_link_ok() {
@@ -498,8 +509,8 @@ provision() {
 
 provision_one() {
   local how=$1 wt=$2 rel=$3 mode=$4 src dest
-  # `ln -s` fails on a destination ending in a slash, and "dir/" would match a dir-only pattern.
-  while [[ $how == link && $rel == */ ]]; do rel=${rel%/}; done
+  # `ln -s` fails on a destination ending in "/" or "/.", and "dir/" would match a dir-only pattern.
+  while [[ $how == link && ( $rel == */ || $rel == */. ) ]]; do rel=${rel%.}; rel=${rel%/}; done
   src="$SOURCE_WORKTREE/$rel" dest="$wt/$rel"
   if [[ ! -e $src ]]; then warn "provision: $src not found, skipped"; return 0; fi
   if [[ -e $dest || -L $dest ]]; then warn "provision: $rel already exists, left as is"; return 0; fi
@@ -822,14 +833,21 @@ cmd_remove() {
   path=$(find_task_worktree "$branch")
   [[ -n $path ]] || die "no worktree found on branch '$branch'"
 
-  if [[ ! -e $path && ! -L $path ]]; then
-    missing=1
-    lock=$(worktree_lock "$path")
-    [[ -z $lock ]] ||
+  [[ -e $path || -L $path ]] || missing=1
+  # Every refusal comes before the first side effect (compose down, networks, removal, branch).
+  lock=$(worktree_lock "$path")
+  if [[ -n $lock ]]; then
+    ((missing == 0)) ||
       die "worktree is $lock and its directory is missing: $path (git worktree unlock it first)"
-  else
+    die "worktree is $lock, nothing removed: $path (git worktree unlock it first)"
+  fi
+  ! worktree_path_shared "$path" ||
+    die "more than one worktree entry has this path, nothing removed: $path (see git worktree list)"
+  if ((!missing)); then
     worktree_link_ok "$path" ||
       die "worktree .git is missing or broken, nothing removed: $path (see git worktree repair)"
+    [[ $(git -C "$path" symbolic-ref --quiet HEAD) == "refs/heads/$branch" ]] ||
+      die "directory belongs to another worktree (not on $branch), nothing removed: $path"
     # Provisioned files are gitignored, so they never count as dirty here.
     dirty=$(git -C "$path" status --porcelain)
     if [[ -n $dirty && $force -eq 0 ]]; then
