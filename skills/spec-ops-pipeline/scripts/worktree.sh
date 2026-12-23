@@ -9,8 +9,13 @@
 #                                             # stage integration worktree on ${SOP_STAGE_PREFIX:-sop-stage/}<id>:
 #                                             # merges each branch (--no-ff) onto base; exit 1 on conflict
 #   worktree.sh remove <slug> [--force] [--pr-merged]
-#                                             # remove worktree; delete branch only if merged, or
-#                                             # with --pr-merged (its PR is merged, e.g. squashed)
+#                                             # remove worktree; delete branch only if merged into
+#                                             # the source worktree's HEAD (the upstream does not
+#                                             # count), or with --pr-merged (its PR is merged, e.g.
+#                                             # squashed). A worktree whose directory is gone is
+#                                             # cleaned up (its entry only); exit 2, nothing
+#                                             # removed, if it is locked, or if the directory is
+#                                             # there but its .git is missing or broken
 #   worktree.sh remove --stage <id> [--force] [--pr-merged]
 #                                             # same, for a stage integration worktree
 #   worktree.sh list                          # list task + stage worktrees (JSON lines, "kind")
@@ -80,6 +85,9 @@
 # services `docker compose run` leaves behind. A project that also has containers started
 # elsewhere (a name shared with the main checkout) is left running. Disable with
 # SOP_COMPOSE_DOWN=0; without docker or a reachable daemon this step is skipped.
+# Where `timeout` exists, `docker ps` is bounded by SOP_DOCKER_TIMEOUT (seconds, default 30) and
+# each `compose down` by SOP_COMPOSE_DOWN_TIMEOUT (default 120); decimals are allowed, anything
+# but a positive number means the default. On timeout `remove` warns and continues.
 # It then removes the leftover Compose networks (`docker network rm`) of those projects, of
 # the default project name of the worktree directory (`docker compose run --rm` leaves
 # `<dir>_default` behind) and of the project the worktree's root compose file resolves to
@@ -112,9 +120,29 @@ readonly MIN_GIT_MAJOR=2 MIN_GIT_MINOR=31   # --path-format=absolute
 die() { printf 'worktree: %s\n' "$*" >&2; exit 2; }
 warn() { printf 'worktree: %s\n' "$*" >&2; }
 
+# positive_or <value> <default>: <value> if it is a positive (decimal) number, else <default>.
+positive_or() {
+  if [[ $1 =~ ^([0-9]+(\.[0-9]*)?|\.[0-9]+)$ && $1 =~ [1-9] ]]; then printf '%s' "$1"
+  else printf '%s' "$2"
+  fi
+}
+
+# with_timeout <seconds> <command>...: exit 124 (137 if it had to be killed) on timeout;
+# unbounded where `timeout` is not installed.
+with_timeout() {
+  local seconds=$1; shift
+  if command -v timeout >/dev/null; then timeout -k 5 "$seconds" "$@"; else "$@"; fi
+}
+
 json_escape() {
-  local s=$1
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}
+  local s=$1 i c hex
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/\\r}
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    for ((i = 1; i < 32; i++)); do
+      printf -v hex '%02x' "$i"; printf -v c "\\x$hex"
+      s=${s//"$c"/\\u00$hex}
+    done
+  fi
   printf '%s' "$s"
 }
 
@@ -221,7 +249,7 @@ cfg_has() {
 worktree_on_branch() {
   git worktree list --porcelain | awk -v b="refs/heads/$1" '
     /^worktree / { path = substr($0, 10); next }
-    /^branch /   { if (substr($0, 8) == b) { print path; exit } }'
+    /^branch /   { if (!found && substr($0, 8) == b) { print path; found = 1 } }'
 }
 
 # Populates: COMMON_DIR LAYOUT MAIN_WORKTREE ANCHOR_DIR REPO_NAME DEFAULT_BRANCH
@@ -243,7 +271,7 @@ inspect_repo() {
     LAYOUT=standard
     # The first `worktree list` entry is always the main worktree, even when
     # called from inside a linked worktree (where --show-toplevel would lie).
-    MAIN_WORKTREE=$(git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /, ""); print; exit}')
+    MAIN_WORKTREE=$(git worktree list --porcelain | awk '!found && /^worktree /{sub(/^worktree /, ""); print; found = 1}')
     ANCHOR_DIR=$(dirname "$MAIN_WORKTREE")
     REPO_NAME=$(basename "$MAIN_WORKTREE")
   fi
@@ -348,8 +376,49 @@ resolve_path() {
 }
 
 find_task_worktree() {
-  # Prints the path of the worktree checked out on the task branch.
-  linked_worktrees | awk -F'\t' -v b="$1" '$2 == b {print $1; exit}'
+  # Prints the path of the worktree checked out on the task branch: a live entry if there is
+  # one, else a prunable one.
+  worktree_entries | awk -F'\t' -v b="$1" '
+    $2 != b { next }
+    $3 == 0 && live == "" { live = $1 }
+    $3 == 1 && stale == "" { stale = $1 }
+    END { if (live != "") print live; else if (stale != "") print stale }'
+}
+
+# Prints the "locked [reason]" line of the worktree at $1, nothing if it is not locked.
+worktree_lock() {
+  git worktree list --porcelain | WT="worktree $1" awk '
+    /^worktree / { on = ($0 == ENVIRON["WT"]) }
+    on && /^locked/ { print }'
+}
+
+# Succeeds if <dir>/.git and this repository's admin dir for it point at each other. Plain file
+# reads: `git -C` on a directory without a valid .git would act on an enclosing repository.
+worktree_link_ok() {
+  local wt=$1 admin="" back=""
+  [[ -f $wt/.git ]] || return 1
+  IFS= read -r admin <"$wt/.git" || true
+  [[ $admin == "gitdir: "* ]] || return 1
+  admin=${admin#gitdir: }
+  [[ $admin == /* ]] || admin=$wt/$admin
+  [[ $(dirname "$admin") -ef $COMMON_DIR/worktrees && -f $admin/gitdir ]] || return 1
+  IFS= read -r back <"$admin/gitdir" || true
+  [[ $back == /* ]] || back=$admin/$back
+  [[ $back -ef $wt/.git ]]
+}
+
+# merge_target_dir <worktree being removed>: the directory whose HEAD decides "merged": the
+# source worktree, never the current directory. Without a usable one (or if it is the worktree
+# being removed), the common dir, whose HEAD is the main worktree's / default branch.
+merge_target_dir() {
+  local top
+  if [[ -n $SOURCE_WORKTREE && -d $SOURCE_WORKTREE ]] &&
+     [[ $(git -C "$SOURCE_WORKTREE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) == "$COMMON_DIR" ]] &&
+     top=$(git -C "$SOURCE_WORKTREE" rev-parse --show-toplevel 2>/dev/null) && [[ ! $top -ef $1 ]]; then
+    printf '%s' "$SOURCE_WORKTREE"
+  else
+    printf '%s' "$COMMON_DIR"
+  fi
 }
 
 # Populates: COPIES LINKS COPY_MODE PROVISION_FROM (config | auto | disabled | no-source)
@@ -416,10 +485,10 @@ provision_one() {
 }
 
 # Removes directories left empty between a removed worktree and the root ("branch" style).
+# The caller resolves ROOT_DIR before the removal, while the config is still readable.
 prune_empty_parents() {
   local dir
   dir=$(dirname "$1")
-  resolve_root
   while [[ $dir == "$ROOT_DIR"/* ]] && rmdir "$dir" 2>/dev/null; do
     dir=$(dirname "$dir")
   done
@@ -430,11 +499,17 @@ COMPOSE_OWN_PROJECTS=()
 
 # compose_down <worktree>: stops Compose projects started only from inside the worktree.
 compose_down() {
-  local wt=$1 rows project dir
+  local wt=$1 rows project dir rc=0 ps_limit down_limit
   [[ ${SOP_COMPOSE_DOWN:-1} != 0 ]] && command -v docker >/dev/null || return 0
-  rows=$(docker ps -a --filter label=com.docker.compose.project \
+  ps_limit=$(positive_or "${SOP_DOCKER_TIMEOUT:-}" 30)
+  down_limit=$(positive_or "${SOP_COMPOSE_DOWN_TIMEOUT:-}" 120)
+  rows=$(with_timeout "$ps_limit" docker ps -a --filter label=com.docker.compose.project \
     --format '{{.Label "com.docker.compose.project"}}{{"\t"}}{{.Label "com.docker.compose.project.working_dir"}}' \
-    2>/dev/null) || return 0
+    2>/dev/null) || rc=$?
+  if ((rc)); then
+    ((rc != 124 && rc != 137)) || warn "docker ps timed out after ${ps_limit}s; Compose projects not stopped"
+    return 0
+  fi
   # "project<TAB>1" if the container's working dir is inside the worktree, else "project<TAB>0".
   rows=$(awk -F'\t' -v wt="$wt" '$1 != "" { print $1 "\t" ($2 == wt || index($2, wt "/") == 1) "\t" $2 }' <<<"$rows")
   while IFS= read -r project; do
@@ -444,9 +519,14 @@ compose_down() {
       continue
     fi
     COMPOSE_OWN_PROJECTS+=("$project")
-    dir=$(awk -F'\t' -v p="$project" '$1 == p { print $3; exit }' <<<"$rows")
-    if (cd "$dir" && docker compose -p "$project" down) >&2; then
+    dir=$(awk -F'\t' -v p="$project" '!found && $1 == p { print $3; found = 1 }' <<<"$rows")
+    [[ -d $dir ]] || dir=/
+    rc=0
+    (cd "$dir" && with_timeout "$down_limit" docker compose -p "$project" down) >&2 || rc=$?
+    if ((rc == 0)); then
       printf 'stopped compose project: %s\n' "$project" >&2
+    elif ((rc == 124 || rc == 137)); then
+      warn "docker compose down timed out after ${down_limit}s for project '$project'; removing the worktree anyway"
     else
       warn "docker compose down failed for project '$project'; removing the worktree anyway"
     fi
@@ -677,7 +757,7 @@ cmd_integrate() {
 }
 
 cmd_remove() {
-  local name="" prefix=$BRANCH_PREFIX force=0 pr_merged=0 branch path dirty
+  local name="" prefix=$BRANCH_PREFIX force=0 pr_merged=0 branch path dirty lock missing=0 target
   while (($#)); do
     case $1 in
       --force) force=1; shift ;;
@@ -694,20 +774,37 @@ cmd_remove() {
   path=$(find_task_worktree "$branch")
   [[ -n $path ]] || die "no worktree found on branch '$branch'"
 
-  # Provisioned files are gitignored, so they never count as dirty here.
-  dirty=$(git -C "$path" status --porcelain)
-  if [[ -n $dirty && $force -eq 0 ]]; then
-    printf '%s\n' "$dirty" >&2
-    die "worktree has uncommitted changes: $path (re-run with --force to discard)"
+  if [[ ! -e $path && ! -L $path ]]; then
+    missing=1
+    lock=$(worktree_lock "$path")
+    [[ -z $lock ]] ||
+      die "worktree is $lock and its directory is missing: $path (git worktree unlock it first)"
+  else
+    worktree_link_ok "$path" ||
+      die "worktree .git is missing or broken, nothing removed: $path (see git worktree repair)"
+    # Provisioned files are gitignored, so they never count as dirty here.
+    dirty=$(git -C "$path" status --porcelain)
+    if [[ -n $dirty && $force -eq 0 ]]; then
+      printf '%s\n' "$dirty" >&2
+      die "worktree has uncommitted changes: $path (re-run with --force to discard)"
+    fi
   fi
+  target=$(merge_target_dir "$path")
+  [[ $PATH_STYLE != branch ]] || resolve_root
+  # Run from inside the worktree, git would lose its current directory with the removal.
+  [[ $(pwd -P)/ != "$path"/* ]] || cd "$COMMON_DIR"
   compose_down "$path"
   reclaim_networks "$path"
   if ((force)); then git worktree remove --force "$path"; else git worktree remove "$path"; fi
+  ((missing == 0)) || printf 'worktree directory was already gone: %s\n' "$path" >&2
   printf 'removed worktree: %s\n' "$path" >&2
   [[ $PATH_STYLE == branch ]] && prune_empty_parents "$path"
 
-  # -d (not -D): only deletes when merged into the current HEAD.
-  if git branch -d "$branch" >/dev/null 2>&1; then
+  # Not `git branch -d`: with an upstream set, it accepts a branch merged only into that.
+  # A HEAD that is the branch itself (bare HEAD on it) proves nothing about a merge.
+  if [[ $(git -C "$target" symbolic-ref --quiet HEAD) != "refs/heads/$branch" ]] &&
+     git -C "$target" merge-base --is-ancestor "refs/heads/$branch" HEAD &&
+     git branch -D "$branch" >/dev/null 2>&1; then
     printf 'deleted merged branch: %s\n' "$branch" >&2
   elif ((pr_merged)) && git branch -D "$branch" >/dev/null 2>&1; then
     # A squash or rebase merge leaves no trace of the branch in HEAD; the caller checked the PR.
@@ -835,15 +932,12 @@ cmd_pool() {
   if ! command -v docker >/dev/null; then
     printf '{"docker":false,"reason":"docker not found"}\n'; return 0
   fi
-  python3 - "$prune" "${SOP_DOCKER_TIMEOUT:-30}" "${SOURCE_WORKTREE:-}" \
+  python3 - "$prune" "$(positive_or "${SOP_DOCKER_TIMEOUT:-}" 30)" "${SOURCE_WORKTREE:-}" \
     "$(printf '%s\n' "${projects[@]}")" "$(printf '%s\n' "${compose_dirs[@]}")" <<'PY'
 import ipaddress, json, os, re, subprocess, sys
 
 prune = sys.argv[1] == "1"
-try:
-    TIMEOUT = float(sys.argv[2])
-except ValueError:
-    TIMEOUT = 30.0
+TIMEOUT = float(sys.argv[2])
 source = sys.argv[3]
 only_projects = [p for p in sys.argv[4].splitlines() if p]
 compose_dirs = [d for d in sys.argv[5].splitlines() if d]

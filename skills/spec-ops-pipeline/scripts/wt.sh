@@ -110,7 +110,7 @@ cmd_remove() {
   [[ -n $branch ]] || die "usage: wt.sh remove <branch> [--force]"
   reserved_branch "$branch"
   [[ $branch != "$DEFAULT_BRANCH" ]] || die "refusing to remove the default-branch worktree ($branch)"
-  path=$(worktree_entries | awk -F'\t' -v b="$branch" '$2 == b { print $1; exit }')
+  path=$(worktree_entries | awk -F'\t' -v b="$branch" '!found && $2 == b { print $1; found = 1 }')
   [[ -n $path ]] || die "no worktree on branch '$branch'"
 
   if [[ ! -d $path ]]; then
@@ -134,7 +134,7 @@ cmd_link_config() {
   local wt base name dest want cur changed=0
   (($# == 0)) || die "usage: wt.sh link-config"
   [[ -n $DEFAULT_BRANCH ]] || die "cannot tell the default branch"
-  wt=$(worktree_entries | awk -F'\t' -v b="$DEFAULT_BRANCH" '$2 == b { print $1; exit }')
+  wt=$(worktree_entries | awk -F'\t' -v b="$DEFAULT_BRANCH" '!found && $2 == b { print $1; found = 1 }')
   [[ -n $wt && -d $wt ]] || die "no worktree on the default branch '$DEFAULT_BRANCH'"
   if [[ $wt == "$ROOT"/* ]]; then base=${wt#"$ROOT"/}; else base=$wt; fi
   for name in "${AGENT_CONFIG[@]}"; do
