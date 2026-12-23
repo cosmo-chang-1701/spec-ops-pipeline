@@ -120,6 +120,81 @@ printf 'src/a%sb\n' "$ideo" >"$WORK/inner.wl"
 gate "$WORK/inner.wl"
 has_line "whitespace inside a pattern stays" "IN-SCOPE   src/a${ideo}b"
 
+section "patterns that could never match"
+new_repo refused
+mkdir "$r/secret" && echo x >"$r/secret/k"
+# refused <name> <whitelist text> [line number]: exit 2, naming the file and line.
+refused() {
+  printf '%s' "$2" >"$WORK/bad.wl"
+  gate "$WORK/bad.wl"
+  check_eq "$1: exit 2" "$status" 2
+  check "$1: file and line named" grep -qF "$WORK/bad.wl:${3:-2}: " "$WORK/err"
+}
+# utf8_char <hex code point>
+utf8_char() { python3 -c 'import sys; sys.stdout.buffer.write(chr(int(sys.argv[1], 16)).encode())' "$1"; }
+for code in 0001 0008 000e 001f 007f 00ad 061c 180e 200b 200c 200d 200e 200f 202a 202b 202c 202d 202e \
+  2060 2061 2062 2063 2064 2066 2067 2068 2069 206a 206b 206c 206d 206e 206f 3164; do
+  refused "U+$code ending a deny line" $'**\n!secret/**'"$(utf8_char "$code")"$'\n'
+done
+zwsp=$(utf8_char 200b) zwj=$(utf8_char 200d) feff=$(utf8_char feff) shy=$(utf8_char 00ad)
+refused "U+200B on an allow line" $'src/**\nsecret/**'"$zwsp"$'\n'
+refused "U+200B mid-pattern" $'**\n!sec'"$zwsp"$'ret/**\n'
+refused "U+00AD mid-pattern" $'**\n!sec'"$shy"$'ret/**\n'
+refused "U+FEFF mid-pattern" $'**\n!sec'"$feff"$'ret/**\n'
+refused "U+200D starting a pattern" $'**\n!'"$zwj"$'secret/**\n'
+refused "lone byte a0" $'**\n!secret/**\xa0\n'
+refused "empty after !" $'**\n!\n'
+refused "only a comment after !" $'**\n! # secret/**\n'
+refused "leading slash, deny" $'**\n!/secret/**\n'
+refused "leading slash, allow" $'src/**\n/secret/**\n'
+refused "leading ./" $'**\n!./secret/**\n'
+refused ". component" $'**\n!secret/./k\n'
+refused ".. component" $'**\n!src/../secret/**\n'
+refused "trailing /.." $'**\nsrc/..\n'
+refused "# inside a deny pattern" $'**\n!secret/#k\n'
+refused "# right after a deny pattern" $'**\n!secret/**#why\n'
+refused "line number counts comments and blanks" $'# a\n\n**\n!/secret\n' 4
+for mode in --list --overlap; do
+  check_eq "$mode refuses it too" "$(rc bash "$C" "$mode" "$r" "$WORK/bad.wl")" 2
+done
+printf '# %s %s \xa0 /x ../y #z\n** # %s#\n!secret/** # %s\n' "$zwsp" "$shy" "$zwsp" "$feff$zwsp" >"$WORK/comment.wl"
+gate "$WORK/comment.wl"
+check_eq "anything in a comment: exit 1" "$status" 1
+has_line "anything in a comment: deny applies" "VIOLATION  secret/k"
+mkdir "$r/src/..x" && echo x >"$r/src/a${zwj}b" && echo x >"$r/src/..x/.h"
+printf 'src/a%sb\nsrc/..x/.h\nsecret/k#note\n' "$zwj" >"$WORK/inner-ok.wl"
+gate "$WORK/inner-ok.wl"
+check_eq "accepted patterns: exit 0" "$status" 0
+has_line "U+200D inside a name accepted" "IN-SCOPE   src/a${zwj}b"
+has_line "dots inside a name accepted" "IN-SCOPE   src/..x/.h"
+has_line "# on an allow line still starts a comment" "IN-SCOPE   secret/k"
+
+section "worktree root"
+new_repo root
+echo x >"$r/outside.txt"
+ln -s "$r" "$WORK/root-link"
+# at <mode> <dir>: sets status and err.
+at() {
+  case $1 in
+    gate) bash "$C" "$2" "$WORK/only-src.wl" --base "$base" >/dev/null 2>"$WORK/err" ;;
+    *) bash "$C" "$1" "$2" "$WORK/only-src.wl" >/dev/null 2>"$WORK/err" ;;
+  esac
+  status=$?
+}
+for mode in gate --list --overlap; do
+  at "$mode" "$r/src"
+  check_eq "$mode, subdirectory: exit 2" "$status" 2
+  check "$mode, subdirectory: root named" grep -qF "not the worktree root: $r/src (use $(git -C "$r" rev-parse --show-toplevel))" "$WORK/err"
+  at "$mode" "$r/.git"
+  check_eq "$mode, inside .git: exit 2" "$status" 2
+done
+at gate "$WORK/root-link"
+check_eq "gate, symlink to the root: judged" "$status" 1
+for mode in --list --overlap; do
+  at "$mode" "$WORK/root-link"
+  check_eq "$mode, symlink to the root: exit 0" "$status" 0
+done
+
 section "root file named HEAD"
 new_repo headfile
 echo x >"$r/HEAD"
@@ -153,7 +228,8 @@ for wl in nosecret q-deny; do
 done
 git -C "$r" add -A
 out=$(bash "$C" --overlap "$r" "$WORK/nosecret.wl" "$WORK/q-deny.wl")
-check "--overlap: non-UTF-8 name never shared" bash -c '! grep -qF "\$" <<<"$1"' _ "$out"
+check "--overlap: non-UTF-8 name never shared" \
+  bash -c '! LC_ALL=C grep -aqF -- "$1" <<<"$2"' _ $'\xff' "$out"
 
 section "committed changes, clean worktree"
 new_repo committed
