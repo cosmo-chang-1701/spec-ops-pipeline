@@ -176,7 +176,10 @@ line):
    `ever_rejected == false`, `worker_tier` not escalated): `pr.sh merge <pr> --method
    <merge_method>` → status `merged`. In Claude Code run it with `run_in_background` so
    waiting for CI does not hold up the other tasks. Exit 1: record `pr_state`
-   (`checks-failed`, `checks-timeout`, `merge-refused`), leave the PR open and report it.
+   (`checks-failed`, `checks-timeout`, `merge-refused`, `merge-pending`), leave the PR open and
+   report it. `merge-pending` means `gh` accepted the merge (the PR is queued) but GitHub does
+   not say `MERGED` yet: the remote branch is kept. Check later with `pr.sh state <pr>`; the
+   [cleanup](#6a-cleanup) handles it once it says `MERGED`.
    Otherwise leave the PR open and say why in the summary (`manual: risk H`,
    `manual: 2 review rounds`).
 
@@ -209,7 +212,10 @@ Runs at close-out (§6) and from the skill's `cleanup` entry, after the baseline
 fast-forward moves `source_worktree`'s HEAD). Log each script call through `run_logged.sh`
 (`cleanup-<step>.log`; the JSON is the last line). Never pass `--force`.
 1. **Check** — a PR counts as merged only if `pr.sh state <pr>` says `MERGED` (a task the Lead
-   merged at §4a is already `merged`). Tasks with an open or closed PR, local-only commits, or
+   merged at §4a is already `merged`). If a `MERGED` PR has `pr_state` (`final_pr_state`)
+   `merge-pending`, first run `pr.sh merge <pr> --method <merge_method>`: it only deletes the
+   kept remote branch (a branch with newer commits than the PR merged stays); once it reports
+   `merged`, clear `pr_state` / `final_pr_state`. Tasks with an open or closed PR, local-only commits, or
    status `deferred` / `escalated` are left alone and listed.
 2. **Remove** — `independent`: for each task whose PR is merged,
    `worktree.sh remove <slug> --pr-merged` → status `cleaned`. `staged`: once `final_pr` is
@@ -274,7 +280,7 @@ It records facts only — decisions stay in `plan.md` and the specs.
 - `risk` and `merge` (`auto` | `manual`) come from the decision matrix; `ever_rejected` turns
   `true` on the first REQUEST_CHANGES (a failed gate counts) and never goes back, since `round`
   only shows the latest. `pr` is the PR URL; `pr_state` is the last non-success result of
-  `pr.sh` (`checks-failed`, `checks-timeout`, `merge-refused`). `pr_enabled` is `false` when
+  `pr.sh` (`checks-failed`, `checks-timeout`, `merge-refused`, `merge-pending`). `pr_enabled` is `false` when
   `pr.sh preflight` failed or the user asked for local commits only.
 - `worker_tier`: `light` or `standard` ([models.md](models.md#worker-tier)); set to
   `standard` when a `light` task is escalated, and a resumed session dispatches on that tier.

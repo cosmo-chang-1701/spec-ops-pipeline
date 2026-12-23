@@ -91,6 +91,57 @@ for loc in C C.UTF-8; do
     "$(LC_ALL=$loc bash "$C" --list "$r" "$WORK/q.wl" 2>/dev/null)" 'src/設定.py'
 done
 
+section "Unicode whitespace in the whitelist"
+new_repo blanks
+mkdir "$r/secret" && echo x >"$r/secret/k" && echo x >"$r/src/new.py"
+ideo=$'\xe3\x80\x80' nbsp=$'\xc2\xa0' bom=$'\xef\xbb\xbf'
+# blanks <name> <whitelist text>: src/new.py stays allowed, secret/k stays denied.
+blanks() {
+  printf '%s' "$2" >"$WORK/blank.wl"
+  gate "$WORK/blank.wl"
+  check_eq "$1: exit 1" "$status" 1
+  has_line "$1: allow applies" "IN-SCOPE   src/new.py"
+  has_line "$1: deny applies" "VIOLATION  secret/k"
+}
+blanks "trailing U+3000" "src/**$ideo"$'\n'"secret/**$ideo"$'\n'"!secret/**$ideo"$'\n'
+blanks "leading BOM on an allow line" "${bom}src/**"$'\n'"secret/**"$'\n'"!secret/**"$'\n'
+blanks "leading BOM on a deny line" "$bom!secret/**"$'\n'"**"$'\n'
+blanks "space after !" $'**\n! secret/**\n'
+blanks "mixed blanks around !" "**"$'\n'" $nbsp!$ideo $nbsp secret/**$nbsp$ideo # why"$'\r\n'
+codes=(0085 00a0 1680 2000 2001 2002 2003 2004 2005 2006 2007 2008 2009 200a 2028 2029 202f 205f 3000 feff)
+for code in "${codes[@]}"; do
+  blank=$(python3 -c 'import sys; sys.stdout.buffer.write(chr(int(sys.argv[1], 16)).encode())' "$code")
+  printf '**\n%s!%ssecret/**%s\n' "$blank" "$blank" "$blank" >"$WORK/blank.wl"
+  gate "$WORK/blank.wl"
+  has_line "U+$code trimmed" "VIOLATION  secret/k"
+done
+echo x >"$r/src/a${ideo}b"
+printf 'src/a%sb\n' "$ideo" >"$WORK/inner.wl"
+gate "$WORK/inner.wl"
+has_line "whitespace inside a pattern stays" "IN-SCOPE   src/a${ideo}b"
+
+section "root file named HEAD"
+new_repo headfile
+echo x >"$r/HEAD"
+printf 'HEAD\n' >"$WORK/head.wl"
+for state in untracked committed modified; do
+  [[ $state == committed ]] && commit_all
+  [[ $state == modified ]] && echo y >>"$r/HEAD"
+  gate "$WORK/head.wl"
+  check_eq "$state: exit 0" "$status" 0
+  has_line "$state: reported" "IN-SCOPE   HEAD"
+done
+
+section "many ASCII names"
+new_repo many
+(cd "$r/src" && seq -f 'f%g.py' 3000 | xargs touch)
+git -C "$r" add -A
+SECONDS=0
+out=$(timeout 60 bash "$C" --list "$r" "$WORK/only-src.wl" 2>/dev/null); status=$?
+check_eq "--list over 3000 files: exit 0" "$status" 0
+check_eq "all listed" "$(wc -l <<<"$out" | tr -d ' ')" 3001
+check "within 30s" test "$SECONDS" -lt 30
+
 section "non-UTF-8 names"
 new_repo bytes
 mkdir "$r/secret" && echo x >"$r/secret/"$'\x80' && echo x >"$r/"$'\xff'
@@ -100,6 +151,9 @@ for wl in nosecret q-deny; do
   check_eq "$wl: never passes" "$status" 1
   check "$wl: nothing in scope" bash -c '! grep -q "^IN-SCOPE" <<<"$1"' _ "$out"
 done
+git -C "$r" add -A
+out=$(bash "$C" --overlap "$r" "$WORK/nosecret.wl" "$WORK/q-deny.wl")
+check "--overlap: non-UTF-8 name never shared" bash -c '! grep -qF "\$" <<<"$1"' _ "$out"
 
 section "committed changes, clean worktree"
 new_repo committed
@@ -141,8 +195,8 @@ failing() {
   check_eq "$name: exit 2" "$status" 2
   check_eq "$name: no result lines" "$out" ""
 }
-failing "gate, committed diff" "*diff*-z $base HEAD" "$r" "$WORK/only-src.wl" --base "$base"
-failing "gate, diff vs HEAD" "*diff*-z HEAD" "$r" "$WORK/only-src.wl" --base "$base"
+failing "gate, committed diff" "*diff*-z $base HEAD --" "$r" "$WORK/only-src.wl" --base "$base"
+failing "gate, diff vs HEAD" "*diff*-z HEAD --" "$r" "$WORK/only-src.wl" --base "$base"
 failing "gate, untracked listing" "*ls-files*" "$r" "$WORK/only-src.wl" --base "$base"
 failing "--list, ls-files" "*ls-files*" --list "$r" "$WORK/only-src.wl"
 failing "--overlap, ls-files" "*ls-files*" --overlap "$r" "$WORK/only-src.wl" "$WORK/nosecret.wl"

@@ -9,8 +9,13 @@
 #                                             # stage integration worktree on ${SOP_STAGE_PREFIX:-sop-stage/}<id>:
 #                                             # merges each branch (--no-ff) onto base; exit 1 on conflict
 #   worktree.sh remove <slug> [--force] [--pr-merged]
-#                                             # remove worktree; delete branch only if merged, or
-#                                             # with --pr-merged (its PR is merged, e.g. squashed)
+#                                             # remove worktree; delete branch only if merged into
+#                                             # the source worktree's HEAD (the upstream does not
+#                                             # count), or with --pr-merged (its PR is merged, e.g.
+#                                             # squashed). A worktree whose directory is gone is
+#                                             # cleaned up (its entry only); exit 2, nothing
+#                                             # removed, if it is locked, or if the directory is
+#                                             # there but its .git is missing or broken
 #   worktree.sh remove --stage <id> [--force] [--pr-merged]
 #                                             # same, for a stage integration worktree
 #   worktree.sh list                          # list task + stage worktrees (JSON lines, "kind")
@@ -39,7 +44,10 @@
 #   Both: every new task/stage worktree is provisioned from the source worktree with its
 #     gitignored, untracked `.env` / `.env.*` files (copied, mode kept) and `.venv` dirs
 #     (symlinked). Disable with SOP_PROVISION=0. Paths not gitignored in the new
-#     worktree are skipped, so they never show up as changes or get committed.
+#     worktree are skipped, so they never show up as changes or get committed. A link whose
+#     pattern matches directories only (".venv/") is skipped too: ignore ".venv" instead.
+#     Configured provision paths must be repo-relative and copyMode an octal or symbolic mode;
+#     otherwise exit 2 before any worktree or branch is created.
 #
 # Optional overrides — .agents/spec-ops-pipeline.json, first readable file wins:
 #   SOP_CONFIG env  →  <toplevel>/.agents/spec-ops-pipeline.json  →  (bare layout only)
@@ -47,7 +55,8 @@
 # Keys: worktreeRoot (env SOP_WORKTREE_ROOT wins; relative to the layout anchor),
 #   pathStyle ("slug" | "branch"), defaultBase, sourceWorktree (relative to the anchor),
 #   provision ({"copy": [...], "link": [...], "copyMode": "644"} replaces auto-discovery),
-#   maxParallel (Worker cap read by the Lead, default 4), workerNotes (extra Worker rules),
+#   maxParallel (Worker cap read by the Lead, an integer >= 1, default 4; anything else is an
+#   error, exit 2), workerNotes (extra Worker rules),
 #   offerBareLayout (false = never offer migrate_to_bare.sh on a standard repo),
 #   autoMergeRisk (risk levels whose PRs the Lead merges once open and APPROVEd, a subset of
 #   ["L", "M", "H"], default ["L", "M"]; env SOP_AUTO_MERGE_RISK="L,M" or "none"),
@@ -80,6 +89,9 @@
 # services `docker compose run` leaves behind. A project that also has containers started
 # elsewhere (a name shared with the main checkout) is left running. Disable with
 # SOP_COMPOSE_DOWN=0; without docker or a reachable daemon this step is skipped.
+# Where `timeout` exists, `docker ps` is bounded by SOP_DOCKER_TIMEOUT (seconds, default 30) and
+# each `compose down` by SOP_COMPOSE_DOWN_TIMEOUT (default 120); decimals are allowed, anything
+# but a positive number means the default. On timeout `remove` warns and continues.
 # It then removes the leftover Compose networks (`docker network rm`) of those projects, of
 # the default project name of the worktree directory (`docker compose run --rm` leaves
 # `<dir>_default` behind) and of the project the worktree's root compose file resolves to
@@ -112,9 +124,29 @@ readonly MIN_GIT_MAJOR=2 MIN_GIT_MINOR=31   # --path-format=absolute
 die() { printf 'worktree: %s\n' "$*" >&2; exit 2; }
 warn() { printf 'worktree: %s\n' "$*" >&2; }
 
+# positive_or <value> <default>: <value> if it is a positive (decimal) number, else <default>.
+positive_or() {
+  if [[ $1 =~ ^([0-9]+(\.[0-9]*)?|\.[0-9]+)$ && $1 =~ [1-9] ]]; then printf '%s' "$1"
+  else printf '%s' "$2"
+  fi
+}
+
+# with_timeout <seconds> <command>...: exit 124 (137 if it had to be killed) on timeout;
+# unbounded where `timeout` is not installed.
+with_timeout() {
+  local seconds=$1; shift
+  if command -v timeout >/dev/null; then timeout -k 5 "$seconds" "$@"; else "$@"; fi
+}
+
 json_escape() {
-  local s=$1
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}
+  local s=$1 i c hex
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/\\r}
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    for ((i = 1; i < 32; i++)); do
+      printf -v hex '%02x' "$i"; printf -v c "\\x$hex"
+      s=${s//"$c"/\\u00$hex}
+    done
+  fi
   printf '%s' "$s"
 }
 
@@ -176,52 +208,65 @@ find_user_config() {
   return 0
 }
 
-# check_config: dies (exit 2, one line) when the repo config is not a JSON object, so later
-# reads never fail with a traceback.
-check_config() {
+# Repo config, loaded once by load_config: ".<dotted.key>" -> the text `cfg` prints.
+declare -A CFG=()
+
+# load_config: reads CONFIG_FILE into CFG with one python call. Dies (exit 2, one line) when it
+# is not a JSON object, so later reads never fail with a traceback.
+load_config() {
+  CFG=()
   [[ -n $CONFIG_FILE ]] || return 0
   command -v python3 >/dev/null || die "python3 is required to read $CONFIG_FILE"
-  local err
-  err=$(python3 -c '
+  local status="" key value
+  # NUL-separated records: "ok" or an error message, then key / value pairs.
+  {
+    IFS= read -r -d '' status || true
+    while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+      CFG[$key]=$value
+    done
+  } < <(python3 - "$CONFIG_FILE" <<'PY'
 import json, sys
+
+def text(item):
+    return str(item).lower() if isinstance(item, bool) else str(item)
+
+def walk(node, prefix, out):
+    for key, value in node.items():
+        if "." in key or "\0" in key:   # not reachable as a dotted key
+            continue
+        path = prefix + "." + key
+        items = [] if value is None else value if isinstance(value, list) else [value]
+        out += [path, "".join(text(i).replace("\0", "") + "\n" for i in items)]
+        if isinstance(value, dict):
+            walk(value, path, out)
+
 try:
     with open(sys.argv[1]) as f:
-        ok = isinstance(json.load(f), dict)
-except (OSError, ValueError) as e:
-    sys.exit(str(e))
-if not ok:
-    sys.exit("not a JSON object")' "$CONFIG_FILE" 2>&1) || die "cannot read $CONFIG_FILE: $err"
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    records = ["ok"]
+    walk(data, "", records)
+    payload = "".join(r + "\0" for r in records).encode("utf-8", "surrogateescape")
+except Exception as e:
+    payload = (" ".join(str(e).split()) + "\0").encode("utf-8", "replace")
+sys.stdout.buffer.write(payload)
+PY
+)
+  [[ $status == ok ]] || die "cannot read $CONFIG_FILE: ${status:-python3 failed}"
 }
 
 # cfg <dotted.key>: prints a scalar, or one line per list item; nothing if unset.
-cfg() {
-  [[ -n $CONFIG_FILE ]] || return 0
-  command -v python3 >/dev/null || die "python3 is required to read $CONFIG_FILE"
-  python3 - "$CONFIG_FILE" "$1" <<'PY'
-import json, sys
-node = json.load(open(sys.argv[1]))
-for part in sys.argv[2].split("."):
-    node = node.get(part) if isinstance(node, dict) else None
-if node is None:
-    sys.exit(0)
-for item in node if isinstance(node, list) else [node]:
-    print(str(item).lower() if isinstance(item, bool) else item)
-PY
-}
+cfg() { printf '%s' "${CFG[".$1"]-}"; }
 
 # cfg_has <key>: succeeds if the repo config sets the top-level key (even to an empty value).
-cfg_has() {
-  [[ -n $CONFIG_FILE ]] || return 1
-  command -v python3 >/dev/null || die "python3 is required to read $CONFIG_FILE"
-  python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])) else 1)' \
-    "$CONFIG_FILE" "$1"
-}
+cfg_has() { [[ -n ${CFG[".$1"]+set} ]]; }
 
 # Prints the path of the worktree checked out on branch $1 (bare entry excluded).
 worktree_on_branch() {
   git worktree list --porcelain | awk -v b="refs/heads/$1" '
     /^worktree / { path = substr($0, 10); next }
-    /^branch /   { if (substr($0, 8) == b) { print path; exit } }'
+    /^branch /   { if (!found && substr($0, 8) == b) { print path; found = 1 } }'
 }
 
 # Populates: COMMON_DIR LAYOUT MAIN_WORKTREE ANCHOR_DIR REPO_NAME DEFAULT_BRANCH
@@ -243,13 +288,13 @@ inspect_repo() {
     LAYOUT=standard
     # The first `worktree list` entry is always the main worktree, even when
     # called from inside a linked worktree (where --show-toplevel would lie).
-    MAIN_WORKTREE=$(git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /, ""); print; exit}')
+    MAIN_WORKTREE=$(git worktree list --porcelain | awk '!found && /^worktree /{sub(/^worktree /, ""); print; found = 1}')
     ANCHOR_DIR=$(dirname "$MAIN_WORKTREE")
     REPO_NAME=$(basename "$MAIN_WORKTREE")
   fi
 
   find_config
-  check_config
+  load_config
   PATH_STYLE=$(cfg pathStyle)
   if [[ -z $PATH_STYLE ]]; then
     if [[ $LAYOUT == bare ]]; then PATH_STYLE=branch; else PATH_STYLE=slug; fi
@@ -348,8 +393,49 @@ resolve_path() {
 }
 
 find_task_worktree() {
-  # Prints the path of the worktree checked out on the task branch.
-  linked_worktrees | awk -F'\t' -v b="$1" '$2 == b {print $1; exit}'
+  # Prints the path of the worktree checked out on the task branch: a live entry if there is
+  # one, else a prunable one.
+  worktree_entries | awk -F'\t' -v b="$1" '
+    $2 != b { next }
+    $3 == 0 && live == "" { live = $1 }
+    $3 == 1 && stale == "" { stale = $1 }
+    END { if (live != "") print live; else if (stale != "") print stale }'
+}
+
+# Prints the "locked [reason]" line of the worktree at $1, nothing if it is not locked.
+worktree_lock() {
+  git worktree list --porcelain | WT="worktree $1" awk '
+    /^worktree / { on = ($0 == ENVIRON["WT"]) }
+    on && /^locked/ { print }'
+}
+
+# Succeeds if <dir>/.git and this repository's admin dir for it point at each other. Plain file
+# reads: `git -C` on a directory without a valid .git would act on an enclosing repository.
+worktree_link_ok() {
+  local wt=$1 admin="" back=""
+  [[ -f $wt/.git ]] || return 1
+  IFS= read -r admin <"$wt/.git" || true
+  [[ $admin == "gitdir: "* ]] || return 1
+  admin=${admin#gitdir: }
+  [[ $admin == /* ]] || admin=$wt/$admin
+  [[ $(dirname "$admin") -ef $COMMON_DIR/worktrees && -f $admin/gitdir ]] || return 1
+  IFS= read -r back <"$admin/gitdir" || true
+  [[ $back == /* ]] || back=$admin/$back
+  [[ $back -ef $wt/.git ]]
+}
+
+# merge_target_dir <worktree being removed>: the directory whose HEAD decides "merged": the
+# source worktree, never the current directory. Without a usable one (or if it is the worktree
+# being removed), the common dir, whose HEAD is the main worktree's / default branch.
+merge_target_dir() {
+  local top
+  if [[ -n $SOURCE_WORKTREE && -d $SOURCE_WORKTREE ]] &&
+     [[ $(git -C "$SOURCE_WORKTREE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) == "$COMMON_DIR" ]] &&
+     top=$(git -C "$SOURCE_WORKTREE" rev-parse --show-toplevel 2>/dev/null) && [[ ! $top -ef $1 ]]; then
+    printf '%s' "$SOURCE_WORKTREE"
+  else
+    printf '%s' "$COMMON_DIR"
+  fi
 }
 
 # Populates: COPIES LINKS COPY_MODE PROVISION_FROM (config | auto | disabled | no-source)
@@ -368,18 +454,30 @@ provision_lists() {
     PROVISION_FROM=auto
     [[ -n $SOURCE_WORKTREE && -d $SOURCE_WORKTREE ]] || return 0
     # Ignored, untracked paths; --directory collapses ignored dirs (so .venv is one entry).
-    while IFS= read -r rel; do
+    while IFS= read -r -d '' rel; do
       rel=${rel%/} name=${rel##*/}
       case $name in
         .venv)       [[ -d $SOURCE_WORKTREE/$rel ]] && LINKS+=("$rel") ;;
         .env|.env.*) [[ -f $SOURCE_WORKTREE/$rel ]] && COPIES+=("$rel") ;;
       esac
-    done < <(git -C "$SOURCE_WORKTREE" ls-files --others --ignored --exclude-standard --directory 2>/dev/null)
+    done < <(git -C "$SOURCE_WORKTREE" ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null)
   fi
   if [[ -z $SOURCE_WORKTREE || ! -d $SOURCE_WORKTREE ]] && ((${#COPIES[@]} + ${#LINKS[@]})); then
     PROVISION_FROM=no-source
   fi
   return 0
+}
+
+# check_provision: dies (exit 2) on a configured provision path or copyMode that could only fail
+# halfway through. Call after provision_lists.
+check_provision() {
+  local rel clause='([ugoa]*([-+=]([rwxXst]*|[ugo]))+|[-+=]0*[0-7]{1,4})'
+  [[ $PROVISION_FROM != auto && $PROVISION_FROM != disabled ]] || return 0
+  for rel in "${COPIES[@]}" "${LINKS[@]}"; do
+    [[ $rel != /* && /$rel/ != */../* ]] || die "provision path must be repo-relative: $rel"
+  done
+  [[ -z $COPY_MODE || $COPY_MODE =~ ^0*[0-7]{1,4}$ || $COPY_MODE =~ ^$clause(,$clause)*$ ]] ||
+    die "provision.copyMode must be an octal or symbolic mode (got '$COPY_MODE' in $CONFIG_FILE)"
 }
 
 # provision <worktree>: copy / symlink gitignored local files from the source worktree.
@@ -388,6 +486,7 @@ provision() {
   local wt=$1 rel
   PROVISIONED=""
   provision_lists
+  check_provision
   if [[ $PROVISION_FROM == no-source ]]; then
     warn "provision skipped: no source worktree found (set \"sourceWorktree\" in .agents/spec-ops-pipeline.json)"
     return 0
@@ -399,27 +498,33 @@ provision() {
 
 provision_one() {
   local how=$1 wt=$2 rel=$3 mode=$4 src dest
-  [[ $rel != /* && /$rel/ != */../* ]] || die "provision path must be repo-relative: $rel"
+  # `ln -s` fails on a destination ending in a slash, and "dir/" would match a dir-only pattern.
+  while [[ $how == link && $rel == */ ]]; do rel=${rel%/}; done
   src="$SOURCE_WORKTREE/$rel" dest="$wt/$rel"
   if [[ ! -e $src ]]; then warn "provision: $src not found, skipped"; return 0; fi
   if [[ -e $dest || -L $dest ]]; then warn "provision: $rel already exists, left as is"; return 0; fi
   if ! git -C "$wt" check-ignore -q "$rel"; then
-    warn "provision: $rel is not gitignored in $wt, skipped"
+    # A pattern with a trailing slash ignores the directory but not a symlink to it.
+    if [[ $how == link && -d $src ]] && git -C "$wt" check-ignore -q "$rel/"; then
+      warn "provision: $rel is ignored only as a directory in $wt, so a link to it would not be; skipped (ignore \"${rel##*/}\" without the trailing slash)"
+    else
+      warn "provision: $rel is not gitignored in $wt, skipped"
+    fi
     return 0
   fi
   mkdir -p "$(dirname "$dest")"
   case $how in
-    copy) cp -pR "$src" "$dest"; [[ -z $mode ]] || chmod "$mode" "$dest" ;;
+    copy) cp -pR "$src" "$dest"; [[ -z $mode ]] || chmod -- "$mode" "$dest" ;;
     link) ln -s "$src" "$dest" ;;
   esac
   PROVISIONED+="${PROVISIONED:+,}\"$(json_escape "$how:$rel")\""
 }
 
 # Removes directories left empty between a removed worktree and the root ("branch" style).
+# The caller resolves ROOT_DIR before the removal, while the config is still readable.
 prune_empty_parents() {
   local dir
   dir=$(dirname "$1")
-  resolve_root
   while [[ $dir == "$ROOT_DIR"/* ]] && rmdir "$dir" 2>/dev/null; do
     dir=$(dirname "$dir")
   done
@@ -430,11 +535,17 @@ COMPOSE_OWN_PROJECTS=()
 
 # compose_down <worktree>: stops Compose projects started only from inside the worktree.
 compose_down() {
-  local wt=$1 rows project dir
+  local wt=$1 rows project dir rc=0 ps_limit down_limit
   [[ ${SOP_COMPOSE_DOWN:-1} != 0 ]] && command -v docker >/dev/null || return 0
-  rows=$(docker ps -a --filter label=com.docker.compose.project \
+  ps_limit=$(positive_or "${SOP_DOCKER_TIMEOUT:-}" 30)
+  down_limit=$(positive_or "${SOP_COMPOSE_DOWN_TIMEOUT:-}" 120)
+  rows=$(with_timeout "$ps_limit" docker ps -a --filter label=com.docker.compose.project \
     --format '{{.Label "com.docker.compose.project"}}{{"\t"}}{{.Label "com.docker.compose.project.working_dir"}}' \
-    2>/dev/null) || return 0
+    2>/dev/null) || rc=$?
+  if ((rc)); then
+    ((rc != 124 && rc != 137)) || warn "docker ps timed out after ${ps_limit}s; Compose projects not stopped"
+    return 0
+  fi
   # "project<TAB>1" if the container's working dir is inside the worktree, else "project<TAB>0".
   rows=$(awk -F'\t' -v wt="$wt" '$1 != "" { print $1 "\t" ($2 == wt || index($2, wt "/") == 1) "\t" $2 }' <<<"$rows")
   while IFS= read -r project; do
@@ -444,9 +555,14 @@ compose_down() {
       continue
     fi
     COMPOSE_OWN_PROJECTS+=("$project")
-    dir=$(awk -F'\t' -v p="$project" '$1 == p { print $3; exit }' <<<"$rows")
-    if (cd "$dir" && docker compose -p "$project" down) >&2; then
+    dir=$(awk -F'\t' -v p="$project" '!found && $1 == p { print $3; found = 1 }' <<<"$rows")
+    [[ -d $dir ]] || dir=/
+    rc=0
+    (cd "$dir" && with_timeout "$down_limit" docker compose -p "$project" down) >&2 || rc=$?
+    if ((rc == 0)); then
       printf 'stopped compose project: %s\n' "$project" >&2
+    elif ((rc == 124 || rc == 137)); then
+      warn "docker compose down timed out after ${down_limit}s for project '$project'; removing the worktree anyway"
     else
       warn "docker compose down failed for project '$project'; removing the worktree anyway"
     fi
@@ -562,6 +678,9 @@ def risk_levels():
         fail(f"autoMergeRisk must be a list of {', '.join(RISKS)} (got {json.dumps(value)} from {where})")
     return [r for r in RISKS if r in value]
 
+max_parallel = data.get("maxParallel", 4)
+if not isinstance(max_parallel, int) or isinstance(max_parallel, bool) or max_parallel < 1:
+    fail(f"maxParallel must be an integer >= 1 (got {json.dumps(max_parallel)} from {origin['maxParallel']})")
 auto_merge_risk = risk_levels()
 merge_method = choice("mergeMethod", "SOP_MERGE_METHOD", env_merge_method,
                       ("squash", "merge", "rebase"), "squash")
@@ -595,7 +714,7 @@ print(json.dumps({
         "link": [p for p in links.splitlines() if p],
         "copy_mode": copy_mode or "preserve",
     },
-    "max_parallel": data.get("maxParallel", 4),
+    "max_parallel": max_parallel,
     "worker_notes": data.get("workerNotes", []),
     "offer_bare_migration": offer_bare,
     "auto_merge_risk": auto_merge_risk,
@@ -625,6 +744,8 @@ cmd_create() {
   git show-ref --verify --quiet "refs/heads/$branch" && die "branch '$branch' already exists"
   resolve_path task "$slug"
   [[ -e $WORKTREE_PATH ]] && die "target path already exists: $WORKTREE_PATH"
+  provision_lists
+  check_provision
 
   mkdir -p "$(dirname "$WORKTREE_PATH")"
   git worktree add --quiet -b "$branch" "$WORKTREE_PATH" "$base_sha" >&2
@@ -634,8 +755,8 @@ cmd_create() {
 }
 
 cmd_integrate() {
-  local id=${1:-} base="" base_sha branch b conflicts merged_json=""
-  local -a branches=()
+  local id=${1:-} base="" base_sha branch b file merged_json=""
+  local -a branches=() conflicts=()
   validate_slug "$id"; shift
   while (($#)); do
     case $1 in
@@ -656,6 +777,8 @@ cmd_integrate() {
   done
   resolve_path stage "$id"
   [[ -e $WORKTREE_PATH ]] && die "target path already exists: $WORKTREE_PATH"
+  provision_lists
+  check_provision
 
   mkdir -p "$(dirname "$WORKTREE_PATH")"
   git worktree add --quiet -b "$branch" "$WORKTREE_PATH" "$base_sha" >&2
@@ -664,9 +787,14 @@ cmd_integrate() {
 
   for b in "${branches[@]}"; do
     if ! git -C "$WORKTREE_PATH" merge --quiet --no-ff --no-edit "$b" >&2; then
-      conflicts=$(git -C "$WORKTREE_PATH" diff --name-only --diff-filter=U)
+      conflicts=()
+      while IFS= read -r -d '' file; do conflicts+=("$file"); done \
+        < <(git -C "$WORKTREE_PATH" diff -z --name-only --diff-filter=U)
       git -C "$WORKTREE_PATH" merge --abort >/dev/null 2>&1 || true
-      [[ -n $conflicts ]] && printf 'CONFLICT  %s\n' $conflicts
+      for file in "${conflicts[@]}"; do
+        [[ $file != *[[:cntrl:]]* ]] || printf -v file '%q' "$file"
+        printf 'CONFLICT  %s\n' "$file"
+      done
       printf 'worktree: merging %s into %s failed; worktree kept at %s (merged so far: [%s])\n' \
         "$b" "$branch" "$WORKTREE_PATH" "$merged_json" >&2
       exit 1
@@ -677,7 +805,7 @@ cmd_integrate() {
 }
 
 cmd_remove() {
-  local name="" prefix=$BRANCH_PREFIX force=0 pr_merged=0 branch path dirty
+  local name="" prefix=$BRANCH_PREFIX force=0 pr_merged=0 branch path dirty lock missing=0 target
   while (($#)); do
     case $1 in
       --force) force=1; shift ;;
@@ -694,20 +822,37 @@ cmd_remove() {
   path=$(find_task_worktree "$branch")
   [[ -n $path ]] || die "no worktree found on branch '$branch'"
 
-  # Provisioned files are gitignored, so they never count as dirty here.
-  dirty=$(git -C "$path" status --porcelain)
-  if [[ -n $dirty && $force -eq 0 ]]; then
-    printf '%s\n' "$dirty" >&2
-    die "worktree has uncommitted changes: $path (re-run with --force to discard)"
+  if [[ ! -e $path && ! -L $path ]]; then
+    missing=1
+    lock=$(worktree_lock "$path")
+    [[ -z $lock ]] ||
+      die "worktree is $lock and its directory is missing: $path (git worktree unlock it first)"
+  else
+    worktree_link_ok "$path" ||
+      die "worktree .git is missing or broken, nothing removed: $path (see git worktree repair)"
+    # Provisioned files are gitignored, so they never count as dirty here.
+    dirty=$(git -C "$path" status --porcelain)
+    if [[ -n $dirty && $force -eq 0 ]]; then
+      printf '%s\n' "$dirty" >&2
+      die "worktree has uncommitted changes: $path (re-run with --force to discard)"
+    fi
   fi
+  target=$(merge_target_dir "$path")
+  [[ $PATH_STYLE != branch ]] || resolve_root
+  # Run from inside the worktree, git would lose its current directory with the removal.
+  [[ $(pwd -P)/ != "$path"/* ]] || cd "$COMMON_DIR"
   compose_down "$path"
   reclaim_networks "$path"
   if ((force)); then git worktree remove --force "$path"; else git worktree remove "$path"; fi
+  ((missing == 0)) || printf 'worktree directory was already gone: %s\n' "$path" >&2
   printf 'removed worktree: %s\n' "$path" >&2
   [[ $PATH_STYLE == branch ]] && prune_empty_parents "$path"
 
-  # -d (not -D): only deletes when merged into the current HEAD.
-  if git branch -d "$branch" >/dev/null 2>&1; then
+  # Not `git branch -d`: with an upstream set, it accepts a branch merged only into that.
+  # A HEAD that is the branch itself (bare HEAD on it) proves nothing about a merge.
+  if [[ $(git -C "$target" symbolic-ref --quiet HEAD) != "refs/heads/$branch" ]] &&
+     git -C "$target" merge-base --is-ancestor "refs/heads/$branch" HEAD &&
+     git branch -D "$branch" >/dev/null 2>&1; then
     printf 'deleted merged branch: %s\n' "$branch" >&2
   elif ((pr_merged)) && git branch -D "$branch" >/dev/null 2>&1; then
     # A squash or rebase merge leaves no trace of the branch in HEAD; the caller checked the PR.
@@ -835,15 +980,12 @@ cmd_pool() {
   if ! command -v docker >/dev/null; then
     printf '{"docker":false,"reason":"docker not found"}\n'; return 0
   fi
-  python3 - "$prune" "${SOP_DOCKER_TIMEOUT:-30}" "${SOURCE_WORKTREE:-}" \
+  python3 - "$prune" "$(positive_or "${SOP_DOCKER_TIMEOUT:-}" 30)" "${SOURCE_WORKTREE:-}" \
     "$(printf '%s\n' "${projects[@]}")" "$(printf '%s\n' "${compose_dirs[@]}")" <<'PY'
 import ipaddress, json, os, re, subprocess, sys
 
 prune = sys.argv[1] == "1"
-try:
-    TIMEOUT = float(sys.argv[2])
-except ValueError:
-    TIMEOUT = 30.0
+TIMEOUT = float(sys.argv[2])
 source = sys.argv[3]
 only_projects = [p for p in sys.argv[4].splitlines() if p]
 compose_dirs = [d for d in sys.argv[5].splitlines() if d]

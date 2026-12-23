@@ -312,6 +312,11 @@ For repos that deviate, add `.agents/spec-ops-pipeline.json`:
 }
 ```
 
+`maxParallel` must be an integer of at least 1 (default `4`); anything else is an error (exit 2).
+Configured `provision` paths must be repo-relative and `copyMode` an octal or symbolic mode; both
+are checked before a worktree is created. A link such as `.venv` is made only if the ignore
+pattern also matches a symlink: write `.venv` in `.gitignore`, not `.venv/`.
+
 Settings you want in every repo go in the user config, `~/.config/spec-ops-pipeline/config.json`
 (or `$XDG_CONFIG_HOME/spec-ops-pipeline/config.json`; env `SOP_USER_CONFIG` names another file).
 It takes the repo-independent keys `autoMergeRisk`, `mergeMethod`, `autoCleanup`, `maxParallel`,
@@ -361,7 +366,10 @@ the unused Compose networks of every project on the machine; Compose recreates t
 | `SOP_MERGE_METHOD` | `squash`, `merge` or `rebase` (wins over `mergeMethod`) |
 | `SOP_AUTO_CLEANUP` | `1` or `0` (wins over `autoCleanup`) |
 | `SOP_PR_TIMEOUT` | Seconds `pr.sh merge` waits for a PR's checks (default `1800`) |
-| `SOP_PR_CHECKS_DELAY` | Seconds before `pr.sh` asks again about a PR with no checks yet (default `20`) |
+| `SOP_PR_CHECKS_DELAY` | Seconds before `pr.sh` asks again when a PR has no checks yet, or GitHub does not show it as merged yet after a merge (default `20`) |
+| `SOP_DOCKER_TIMEOUT` | Seconds `worktree.sh` waits for a Docker query to answer (default `30`) |
+| `SOP_COMPOSE_DOWN_TIMEOUT` | Seconds `worktree.sh remove` waits for `docker compose down` (default `120`) |
+| `SOP_COMPOSE_DOWN=0` | Do not stop Compose projects or reclaim their networks when removing a worktree |
 | `SOP_LOG_TAIL` | Lines of log `run_logged.sh` prints on failure (default `40`) |
 
 See `skills/spec-ops-pipeline/scripts/worktree.sh --help` for the full resolution rules.
@@ -410,6 +418,7 @@ tests/auth/          # trailing / means the whole directory
 │       │   └── worker-spec-template.md  # Spec handed to each Worker
 │       └── scripts/             # Bash helpers (see above)
 ├── tests/                       # Script tests in throwaway repos (not installed)
+│   └── run_all.sh               # Runs all test files in parallel
 ├── README.md
 ├── README.zh-TW.md
 └── LICENSE
@@ -421,14 +430,9 @@ The tests create throwaway repositories in a temporary directory, ignore your gl
 system git config, never use the real Docker (a failing stub stands in), and clean up on exit:
 
 ```bash
-bash tests/lib_test.sh
-bash tests/worktree_test.sh
-bash tests/migrate_bare_test.sh
-bash tests/check_scope_test.sh
-bash tests/run_logged_test.sh
-bash tests/detect_runtime_test.sh
-bash tests/pr_test.sh
-bash tests/preflight_test.sh
+bash tests/run_all.sh                     # all test files, in parallel
+bash tests/run_all.sh tests/pr_test.sh    # only the given files
+bash tests/pr_test.sh                     # or one file on its own
 ```
 
 ## Contributing
@@ -437,7 +441,7 @@ Issues and pull requests are welcome. Before submitting:
 
 1. Keep scripts in Bash with `set -euo pipefail`, matching the existing style.
 2. Add or update tests under `tests/` for any script change, and make sure all test
-   suites pass.
+   suites pass (`bash tests/run_all.sh`).
 3. Keep `skills/spec-ops-pipeline/SKILL.md` and the files under
    `skills/spec-ops-pipeline/references/` in sync with script behaviour.
 

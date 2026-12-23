@@ -136,6 +136,47 @@ check_eq "outside worktree works" \
   "$(git -C "$WORK/linked-out" rev-parse --path-format=absolute --git-common-dir)" "$repo/.bare"
 check "no prunable worktree entries" bash -c "! git -C '$repo/main' worktree list --porcelain | grep -q '^prunable'"
 
+section "stale worktree entries are warned about and left alone"
+repo=$(make_repo stale)
+git -C "$repo" worktree add -q --detach "$WORK/st-detached"
+git -C "$repo" worktree add -q -b st-branch "$WORK/st-branch"
+git -C "$repo" worktree add -q --detach "$WORK/st-locked"
+git -C "$repo" worktree add -q --detach "$WORK/st-live"
+git -C "$repo" worktree lock "$WORK/st-locked"
+sha=$(git -C "$repo" rev-parse HEAD)
+for w in detached branch locked; do mv "$WORK/st-$w" "$WORK/st-$w.away"; done
+plan=$(cd "$repo" && bash "$M"); rc=$?
+check_eq "dry run exits 0" "$rc" 0
+check_eq "only the live worktree is linked" \
+  "$(json_get '["linked_worktrees"]' <<<"$plan" | python3 -c 'import ast,sys; print([l["path"] for l in ast.literal_eval(sys.stdin.read())])')" \
+  "['$WORK/st-live']"
+warnings=$(json_get '["warnings"]' <<<"$plan")
+check "stale detached entry reported with its HEAD" \
+  grep -qF "stale worktree entry $WORK/st-detached (detached HEAD $sha) (git worktree prune removes it)" <<<"$warnings"
+check "stale branch entry reported" \
+  grep -qF "stale worktree entry $WORK/st-branch (git worktree prune removes it)" <<<"$warnings"
+check "locked missing entry: keep it and repair after remounting" \
+  grep -qF "locked worktree $WORK/st-locked (detached HEAD $sha) is missing; it may be on unmounted media, so do not prune it if it can come back; after remounting run: git -C $repo/main worktree repair $WORK/st-locked" <<<"$warnings"
+out=$(cd "$repo" && bash "$M" --apply 2>&1); rc=$?
+check_eq "apply exits 0" "$rc" 0
+check "only the live worktree repaired" grep -qF "\"repaired_worktrees\":[\"$WORK/st-live\"]" <<<"$out"
+check_eq "live detached worktree works" \
+  "$(git -C "$WORK/st-live" rev-parse --path-format=absolute --git-common-dir)" "$repo/.bare"
+mv "$WORK/st-locked.away" "$WORK/st-locked"
+check "remounted locked worktree: advised repair succeeds" git -C "$repo/main" worktree repair "$WORK/st-locked"
+check_eq "remounted locked worktree works" \
+  "$(git -C "$WORK/st-locked" rev-parse --path-format=absolute --git-common-dir)" "$repo/.bare"
+
+section "a root file named HEAD"
+repo=$(make_repo headfile)
+(cd "$repo" && echo x >HEAD && git add -- HEAD && echo y >>HEAD)
+# state_of runs `git diff HEAD` without `--`, so compare status and contents directly.
+status=$(git -C "$repo" status --porcelain)
+(cd "$repo" && bash "$M" --apply >/dev/null 2>&1); rc=$?
+check_eq "apply exits 0" "$rc" 0
+check_eq "status preserved" "$(git -C "$repo/main" status --porcelain)" "$status"
+check_eq "file contents preserved" "$(cat "$repo/main/HEAD")" $'x\ny'
+
 section "rollback restores the original repository"
 for step in "worktree add" "worktree repair"; do
   repo=$(make_repo "rb-${step// /-}")

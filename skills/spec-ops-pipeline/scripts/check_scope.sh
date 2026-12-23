@@ -35,6 +35,17 @@ utf8=$'[\x01-\x7f]|[\xc2-\xdf]'"$CONT"
 utf8+=$'|\xe0[\xa0-\xbf]'"$CONT"$'|[\xe1-\xec\xee\xef]'"$CONT$CONT"$'|\xed[\x80-\x9f]'"$CONT"
 utf8+=$'|\xf0[\x90-\xbf]'"$CONT$CONT"$'|[\xf1-\xf3]'"$CONT$CONT$CONT"$'|\xf4[\x80-\x8f]'"$CONT$CONT"
 readonly UTF8_NAME="^($utf8)*\$"
+# Only a name with such a byte can be invalid UTF-8, so ASCII names skip the regex above.
+readonly HIGH_BYTE=$'[\x80-\xff]'
+# What load_whitelist trims: ASCII whitespace, then as UTF-8 bytes U+0085, 00A0, 1680,
+# 2000-200A, 2028, 2029, 202F, 205F, 3000 and FEFF (under LC_ALL=C [[:space:]] is ASCII only).
+readonly BLANKS=(
+  ' ' $'\t' $'\n' $'\v' $'\f' $'\r'
+  $'\xc2\x85' $'\xc2\xa0' $'\xe1\x9a\x80'
+  $'\xe2\x80\x80' $'\xe2\x80\x81' $'\xe2\x80\x82' $'\xe2\x80\x83' $'\xe2\x80\x84' $'\xe2\x80\x85'
+  $'\xe2\x80\x86' $'\xe2\x80\x87' $'\xe2\x80\x88' $'\xe2\x80\x89' $'\xe2\x80\x8a'
+  $'\xe2\x80\xa8' $'\xe2\x80\xa9' $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe3\x80\x80' $'\xef\xbb\xbf'
+)
 
 die() { printf 'check_scope: %s\n' "$*" >&2; exit 2; }
 usage() { sed -n '2,25p' "$0" >&2; exit 2; }
@@ -56,17 +67,28 @@ glob_to_regex() {
   printf '^%s$' "$out"
 }
 
+# Sets trimmed: <string> without the BLANKS at either end.
+trim() {
+  local blank before
+  trimmed=$1
+  while :; do
+    before=$trimmed
+    for blank in "${BLANKS[@]}"; do trimmed=${trimmed#"$blank"}; trimmed=${trimmed%"$blank"}; done
+    [[ $trimmed == "$before" ]] && return
+  done
+}
+
 # load_whitelist <file>: sets allow/deny (regexes) and allow_globs (raw allow patterns).
 load_whitelist() {
-  local line
+  local line trimmed
   [[ -r $1 ]] || die "whitelist not readable: $1"
   allow=() deny=() allow_globs=()
   while IFS= read -r line || [[ -n $line ]]; do
-    line=${line%%#*}
-    line=${line#"${line%%[![:space:]]*}"}; line=${line%"${line##*[![:space:]]}"}
+    trim "${line%%#*}"; line=$trimmed
     [[ -z $line ]] && continue
     if [[ $line == !* ]]; then
-      deny+=("$(glob_to_regex "${line#!}")")
+      trim "${line#!}"
+      deny+=("$(glob_to_regex "$trimmed")")
     else
       allow+=("$(glob_to_regex "$line")"); allow_globs+=("$line")
     fi
@@ -74,14 +96,18 @@ load_whitelist() {
   ((${#allow[@]})) || die "whitelist has no allow patterns: $1"
 }
 
-# Is <path> allowed and not denied? A name that is not valid UTF-8 is never in scope.
-in_scope() {
+# Is <path> valid UTF-8? A name that is not is never in scope.
+valid_name() { [[ ! $1 =~ $HIGH_BYTE || $1 =~ $UTF8_NAME ]]; }
+
+# Is <path> allowed and not denied? The caller has checked valid_name.
+matches() {
   local re ok=1
-  [[ $1 =~ $UTF8_NAME ]] || return 1
   for re in "${allow[@]}"; do [[ $1 =~ $re ]] && { ok=0; break; }; done
   for re in ${deny[@]+"${deny[@]}"}; do [[ $1 =~ $re ]] && { ok=1; break; }; done
   return "$ok"
 }
+
+in_scope() { valid_name "$1" && matches "$1"; }
 
 # Sets printable: <path> as is, or shell-quoted if it has control characters (one line per file).
 to_printable() {
@@ -128,13 +154,17 @@ overlap_mode() {
   local dir=$1; shift
   require_worktree "$dir"
   local -A owners=() count=()
-  local -a globs=() globs_wl=() tracked=()
+  local -a globs=() globs_wl=() tracked=() valid=()
   local wl file printable g i j overlaps=0 possible=0
   read_tracked "$dir"
+  # Once per file, not once per file and whitelist.
+  for file in "${tracked[@]}"; do
+    if valid_name "$file"; then valid+=("$file"); fi
+  done
   for wl in "$@"; do
     load_whitelist "$wl"
-    for file in "${tracked[@]}"; do
-      in_scope "$file" || continue
+    for file in ${valid[@]+"${valid[@]}"}; do
+      matches "$file" || continue
       owners[$file]+="${owners[$file]:+, }$wl"; count[$file]=$((${count[$file]:-0} + 1))
     done
     for g in "${allow_globs[@]}"; do globs+=("$g"); globs_wl+=("$wl"); done
@@ -191,8 +221,8 @@ load_whitelist "$whitelist"
 
 mapfile -d "" -t changed < <(
   {
-    git -C "$worktree" diff --name-only --no-renames -z "$base" HEAD &&
-      git -C "$worktree" diff --name-only --no-renames -z HEAD &&
+    git -C "$worktree" diff --name-only --no-renames -z "$base" HEAD -- &&
+      git -C "$worktree" diff --name-only --no-renames -z HEAD -- &&
       git -C "$worktree" ls-files -z --others --exclude-standard
   } | LC_ALL=C sort -zu
 )
