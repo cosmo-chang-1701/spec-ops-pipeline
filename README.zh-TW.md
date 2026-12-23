@@ -270,6 +270,11 @@ git common dir 內，所以永遠不會被當成變更、所有 worktree 共用�
 }
 ```
 
+`maxParallel` 必須是至少為 1 的整數（預設 `4`），其他值會報錯（exit 2）。設定的 `provision`
+路徑必須是相對於 repo 的路徑，`copyMode` 必須是八進位或符號模式；兩者都會在建立 worktree 之前
+檢查。`.venv` 這類 symlink 只有在 ignore 規則也能比對到 symlink 時才會建立：`.gitignore` 請寫
+`.venv`，不要寫 `.venv/`。
+
 想套用到所有 repo 的設定，放在使用者設定檔 `~/.config/spec-ops-pipeline/config.json`
 （或 `$XDG_CONFIG_HOME/spec-ops-pipeline/config.json`；可用環境變數 `SOP_USER_CONFIG` 指定其他檔案）。
 它只讀取與 repo 無關的 `autoMergeRisk`、`mergeMethod`、`autoCleanup`、`maxParallel`、`workerNotes`、
@@ -318,7 +323,10 @@ worktree 之前，Lead 會先檢查 `worktree.sh pool`；位址池不足時，�
 | `SOP_MERGE_METHOD` | `squash`、`merge` 或 `rebase`（優先於 `mergeMethod`） |
 | `SOP_AUTO_CLEANUP` | `1` 或 `0`（優先於 `autoCleanup`） |
 | `SOP_PR_TIMEOUT` | `pr.sh merge` 等待 PR checks 的秒數（預設 `1800`） |
-| `SOP_PR_CHECKS_DELAY` | PR 尚無 checks 時，`pr.sh` 再次查詢前等待的秒數（預設 `20`） |
+| `SOP_PR_CHECKS_DELAY` | PR 尚無 checks，或合併後 GitHub 尚未顯示已合併時，`pr.sh` 再次查詢前等待的秒數（預設 `20`） |
+| `SOP_DOCKER_TIMEOUT` | `worktree.sh` 等待 Docker 查詢回應的秒數（預設 `30`） |
+| `SOP_COMPOSE_DOWN_TIMEOUT` | `worktree.sh remove` 等待 `docker compose down` 的秒數（預設 `120`） |
+| `SOP_COMPOSE_DOWN=0` | 移除 worktree 時不停止 Compose 專案，也不回收其網路 |
 | `SOP_LOG_TAIL` | `run_logged.sh` 失敗時印出的 log 行數（預設 `40`） |
 
 完整的解析規則請執行 `skills/spec-ops-pipeline/scripts/worktree.sh --help`。
@@ -367,6 +375,7 @@ tests/auth/          # 結尾的 / 代表整個目錄
 │       │   └── worker-spec-template.md  # 交給每個 Worker 的 spec 範本
 │       └── scripts/             # Bash 輔助腳本（見上方）
 ├── tests/                       # 在拋棄式 repo 中執行的腳本測試（不會被安裝）
+│   └── run_all.sh               # 平行執行所有測試檔
 ├── README.md
 ├── README.zh-TW.md
 └── LICENSE
@@ -377,14 +386,9 @@ tests/auth/          # 結尾的 / 代表整個目錄
 測試會在暫存目錄中建立拋棄式 repository，不讀取你的全域與系統 git 設定，絕不使用真正的 Docker（以一律失敗的替身取代），並在結束時自動清理：
 
 ```bash
-bash tests/lib_test.sh
-bash tests/worktree_test.sh
-bash tests/migrate_bare_test.sh
-bash tests/check_scope_test.sh
-bash tests/run_logged_test.sh
-bash tests/detect_runtime_test.sh
-bash tests/pr_test.sh
-bash tests/preflight_test.sh
+bash tests/run_all.sh                     # 平行執行所有測試檔
+bash tests/run_all.sh tests/pr_test.sh    # 只執行指定的檔案
+bash tests/pr_test.sh                     # 或單獨執行一個檔案
 ```
 
 ## 貢獻
@@ -392,7 +396,7 @@ bash tests/preflight_test.sh
 歡迎提交 issue 與 pull request。提交前請注意：
 
 1. 腳本維持使用 Bash 並加上 `set -euo pipefail`，與現有風格一致。
-2. 修改任何腳本時，請在 `tests/` 新增或更新測試，並確認所有測試都通過。
+2. 修改任何腳本時，請在 `tests/` 新增或更新測試，並確認所有測試都通過（`bash tests/run_all.sh`）。
 3. 讓 `skills/spec-ops-pipeline/SKILL.md` 與 `skills/spec-ops-pipeline/references/` 下的檔案和腳本行為保持一致。
 
 ## 授權條款

@@ -1,6 +1,7 @@
 # Shared helpers for the tests. Everything happens in a throwaway mktemp dir that is
 # deleted on exit. The caller's GIT_* / SOP_* variables are dropped, the user's global/system
 # git config is not read, and `docker` is a stub that fails, so the real daemon is never used.
+# If any of that cannot be set up, sourcing this file exits 1 with one `abort:` line.
 # shellcheck shell=bash
 set -uo pipefail
 
@@ -9,21 +10,26 @@ unset "${!GIT_@}" "${!SOP_@}"
 
 SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../skills/spec-ops-pipeline" && pwd)
 SCRIPTS=$SKILL_DIR/scripts
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/sop-test.XXXXXX")
+abort() { printf 'abort: %s\n' "$*" >&2; exit 1; }
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/sop-test.XXXXXX" 2>/dev/null) && [[ -d $WORK ]] ||
+  abort "cannot create a temporary directory under ${TMPDIR:-/tmp}"
+# A relative TMPDIR would lose the stub on the first `cd`.
+[[ $WORK == /* ]] || WORK=$PWD/$WORK
 trap 'rm -rf "$WORK"' EXIT
 
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$WORK/gitconfig
 # Keep the user's own spec-ops-pipeline config out of the tests.
 export XDG_CONFIG_HOME=$WORK/xdg
 # Fake docker for every test; a test's own fake, prepended to PATH later, still wins.
-mkdir -p "$WORK/stubbin"
-printf '#!/bin/sh\nexit 1\n' >"$WORK/stubbin/docker"
-chmod +x "$WORK/stubbin/docker"
+{ mkdir -p "$WORK/stubbin" &&
+  printf '#!/bin/sh\nexit 1\n' >"$WORK/stubbin/docker" &&
+  chmod +x "$WORK/stubbin/docker"; } 2>/dev/null || abort "cannot write the docker stub"
 export PATH=$WORK/stubbin:$PATH
-git config --global user.name test
-git config --global user.email test@example.com
-git config --global init.defaultBranch main
-git config --global advice.detachedHead false
+[[ $(command -v docker) == "$WORK/stubbin/docker" ]] || abort "docker does not resolve to the stub"
+{ git config --global user.name test &&
+  git config --global user.email test@example.com &&
+  git config --global init.defaultBranch main &&
+  git config --global advice.detachedHead false; } 2>/dev/null || abort "git config failed"
 REAL_GIT=$(command -v git)
 
 PASSED=0 FAILED=0
@@ -55,7 +61,7 @@ state_of() {
   {
     git -C "$1" status --porcelain=v1 -z --untracked-files=all
     git -C "$1" diff --cached --binary
-    git -C "$1" diff HEAD --binary
+    git -C "$1" diff HEAD --binary --
   } | sha256sum | cut -d' ' -f1
 }
 
