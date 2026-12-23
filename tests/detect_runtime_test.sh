@@ -147,6 +147,14 @@ chmod +x "$WORK/nopy/python3"
 printf '{\n  "model": "Claude Opus 5.5 (High)"\n}\n' >"$SETTINGS"
 parse "$(run PATH="$WORK/nopy:$PATH")"
 check_eq "without a working python3: awk" "${J[detected_by]-}" "flag:--agent;model:claude(settings)"
+# A PATH holding only what detect_runtime.sh needs with --agent, so python3 is absent.
+mkdir -p "$WORK/minbin"
+for tool in bash tr awk; do ln -s "$(type -P "$tool")" "$WORK/minbin/$tool"; done
+check "no python3 on the minimal PATH" env -i PATH="$WORK/minbin" "$BASH" -c '! command -v python3'
+# Valid JSON where awk (first "model" line) and python3 (top-level key) disagree.
+printf '{\n  "permissions": {\n    "model": "Claude Opus 5.5 (High)"\n  },\n  "model": "Gemini Hydrogen (High)"\n}\n' >"$SETTINGS"
+parse "$(run PATH="$WORK/minbin")"
+check_eq "no python3: awk result" "${J[detected_by]-}" "flag:--agent;model:claude(settings)"
 parse "$(run SOP_SCOUT_MODEL=s SOP_SCOUT_EFFORT=low)"
 check_eq "SOP_SCOUT_* beats the claude profile" "$(role scout)" s/low/s
 rm -f "$SETTINGS"

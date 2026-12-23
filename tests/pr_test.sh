@@ -157,6 +157,13 @@ echo "$saved" >"$sopbase"
 
 section "merge"
 mergebr() { git -C "$up" rev-parse --verify -q "refs/heads/$branch" >/dev/null; }
+# check_branch <label> <True|False> <reason|None>: branch_deleted and reason in $out.
+check_branch() {
+  check_eq "$1: branch_deleted" "$(json_get '["branch_deleted"]' <<<"$out")" "$2"
+  check_eq "$1: branch reason" "$(json_get '.get("reason")' <<<"$out")" "$3"
+}
+moved="still on origin: moved since the merge, or the deletion was refused"
+unreadable="still on origin: cannot read the PR's head commit"
 : >"$GH_LOG"
 out=$(pr "$std" GH_HEAD=$branch -- merge https://example.test/pull/7 --method squash); rc=$?
 check_eq "checks pass: exit 0" "$rc" 0
@@ -164,6 +171,7 @@ check_eq "checks pass: merged" "$(json_get '["state"]' <<<"$out")" merged
 check "checks pass: gh pr merge --squash" grep -q -- "pr merge https://example.test/pull/7 --squash" "$GH_LOG"
 check "checks pass: no --admin / --delete-branch" bash -c "! grep -qE -- '--admin|--delete-branch' '$GH_LOG'"
 check "checks pass: remote branch deleted" bash -c "! git -C '$up' rev-parse --verify -q refs/heads/$branch"
+check_branch "checks pass" True None
 
 git -C "$t" push -q -u origin "$branch"
 : >"$GH_LOG"
@@ -214,8 +222,12 @@ check_eq "already merged: exit 0" "$rc" 0
 check_eq "already merged: state" "$(json_get '["state"]' <<<"$out")" merged
 check "already merged: no checks, no merge" bash -c "! grep -qE 'pr (checks|merge)' '$GH_LOG'"
 check "already merged: remote branch deleted" bash -c "! git -C '$up' rev-parse --verify -q refs/heads/$branch"
+check_branch "already merged" True None
 out=$(pr "$std" GH_STATE=MERGED GH_HEAD=$branch -- merge 7 --method squash 2>/dev/null); rc=$?
 check_eq "already merged, branch gone: exit 0" "$rc" 0
+check_branch "already merged, branch gone" True None
+out=$(pr "$std" GH_STATE=MERGED GH_OID=fail GH_HEAD=$branch -- merge 7 --method squash 2>/dev/null)
+check_branch "unreadable head commit, branch gone" True None
 
 git -C "$t" push -q -u origin "$branch"
 oid=$(git -C "$t" rev-parse HEAD)
@@ -226,13 +238,23 @@ check_eq "newer commits: exit 0" "$rc" 0
 check_eq "newer commits: merged" "$(json_get '["state"]' <<<"$out")" merged
 check_eq "newer commits: branch and commit kept" "$(git -C "$up" rev-parse "refs/heads/$branch")" "$newer"
 check "newer commits: warning" grep -q "did not delete remote branch $branch" "$WORK/err"
+check_branch "newer commits" False "$moved"
 out=$(pr "$std" GH_STATE=MERGED GH_OID=fail GH_HEAD=$branch -- merge 7 --method squash 2>"$WORK/err"); rc=$?
 check_eq "unreadable head commit: exit 0" "$rc" 0
 check "unreadable head commit: branch kept" mergebr
 check "unreadable head commit: warning" grep -q "cannot read the PR's head commit" "$WORK/err"
+check_branch "unreadable head commit" False "$unreadable"
 out=$(pr "$std" GH_STATE=MERGED -- merge 7 --method squash 2>"$WORK/err"); rc=$?
 check_eq "no head branch: exit 0" "$rc" 0
 check "no head branch: warning" grep -q "cannot tell the PR's head branch" "$WORK/err"
+check_branch "no head branch" False "cannot tell the PR's head branch"
+url=$(git -C "$std" config remote.origin.url)
+git -C "$std" config remote.origin.url "$WORK/no-such-repo"
+out=$(pr "$std" GH_STATE=MERGED GH_OID=$oid GH_HEAD=$branch -- merge 7 --method squash 2>/dev/null); rc=$?
+check_eq "origin unreachable: exit 0" "$rc" 0
+check_eq "origin unreachable: merged" "$(json_get '["state"]' <<<"$out")" merged
+check_branch "origin unreachable" False "cannot tell"
+git -C "$std" config remote.origin.url "$url"
 git -C "$up" update-ref -d "refs/heads/$branch"
 
 git -C "$t" push -q -u origin "$branch"

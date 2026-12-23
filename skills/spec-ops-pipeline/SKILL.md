@@ -79,7 +79,7 @@ commands inside `source_worktree`. Act on:
 5. `base_check.match: false`, `fetch_error` or `error`: agree on the base with the user first.
 6. `docker_pool.error`: tell the user capacity is unknown; else `docker: false`: skip; else
    keep `free`, `per_worktree` for the checkpoint (§3).
-7. `baseline` = output of `git status --porcelain=v1 && git diff HEAD | sha256sum`, already
+7. `baseline` = output of `git status --porcelain=v1 && git diff HEAD -- | sha256sum`, already
    run in `source_worktree`. Keep it for `state.json`.
 
 ### 1. Audit (read-only)
