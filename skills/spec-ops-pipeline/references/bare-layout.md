@@ -138,6 +138,9 @@ All renames stay inside `<repo>`; nothing is copied or written outside it.
 | Submodules (`.gitmodules` or `.git/modules`) | not supported |
 | Sparse checkout | not supported |
 | Leftover `sop/*` / `sop-stage/*` worktrees | finish the earlier run or `worktree.sh remove` them |
+| A linked worktree whose path contains a newline or is listed twice, or whose directory or `.git` is not found although git calls it neither prunable nor locked | `git worktree list`, then move, restore or remove that worktree (stale duplicates can also be the cause; `git worktree prune` drops every stale entry, not only that one) |
+| A worktree path whose `.git` is not a regular file or belongs to another repository (a clone or another repo's worktree) | move that directory elsewhere |
+| A locked or stale entry that `git worktree repair` would still visit and fail on (only when other worktrees are repaired): its path is not a directory, is a directory without `.git` that is not writable, or is inside the repo without `.git` | move it aside, or make the directory writable |
 | `<repo>` not writable, a top-level dir you cannot write, a mount point, or `.sop-migrate-tmp` exists | fix permissions / unmount / remove the leftover |
 
 ### Warnings (listed in the plan, never block)
@@ -148,7 +151,10 @@ point into the repo, with the `ln -sfn` command that re-points each · the repo 
 skill directory in one of them (`SKILL.md` moves to `<branch>/`) · virtualenvs with absolute paths · top-level Compose files without `name:` ·
 git config values containing the old absolute path (not rewritten) · `core.fsmonitor`
 (its daemon is stopped) · missing `origin/HEAD` (current branch is used as default) ·
-stale worktree entries.
+stale worktree entries · locked worktrees that are not mounted (missing, or an empty mount
+directory): left out of the repair arguments, with the `git worktree repair` command to run after
+remounting. git still visits them and may leave a `.git` file in the unmounted directory, which can
+be deleted before remounting.
 
 ## Exit codes and recovery
 `0` converted · `1` blocked · `2` failed and rolled back (repo is as before) ·
@@ -172,7 +178,7 @@ git status
 `bash SKILL_DIR/scripts/wt.sh add|remove|list|status` manages everyday branch worktrees in
 this layout: `add <branch> [<base>]` creates `<repo>/<branch>` (existing branch as is,
 origin-only branch tracked, else a new branch from `origin/<default>`) and provisions it
-like spec-ops-pipeline worktrees; `remove` refuses dirty worktrees without `--force` and keeps the branch;
+like spec-ops-pipeline worktrees; `remove` refuses dirty worktrees without `--force` and keeps the branch (it also refuses a locked worktree);
 `status [-v|-s|--check]` shows every worktree's changes and upstream state; `link-config`
 re-syncs the agent-config symlinks at the root with the default-branch worktree (adds
 missing, re-points dangling, drops those whose target is gone; leaves real files and links
