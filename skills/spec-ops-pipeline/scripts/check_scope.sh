@@ -22,10 +22,19 @@
 #   # comments and blank lines are ignored
 #
 # Exit: 0 = all in scope / no overlap, 1 = violations / OVERLAP found (listed on stdout),
-#       2 = usage error.
+#       2 = usage or git error.
 set -euo pipefail
+# Match bytes, so that the result does not depend on the caller's locale.
+export LC_ALL=C
 
 readonly REGEX_SPECIALS='.[]\^$+(){}|'
+# One byte-wise UTF-8 character other than "/" (what `?` stands for), and a whole valid UTF-8 name.
+readonly CONT=$'[\x80-\xbf]'
+readonly ONE_CHAR=$'([^/\x80-\xff]|[\xc2-\xf4]'"$CONT+)"
+utf8=$'[\x01-\x7f]|[\xc2-\xdf]'"$CONT"
+utf8+=$'|\xe0[\xa0-\xbf]'"$CONT"$'|[\xe1-\xec\xee\xef]'"$CONT$CONT"$'|\xed[\x80-\x9f]'"$CONT"
+utf8+=$'|\xf0[\x90-\xbf]'"$CONT$CONT"$'|[\xf1-\xf3]'"$CONT$CONT$CONT"$'|\xf4[\x80-\x8f]'"$CONT$CONT"
+readonly UTF8_NAME="^($utf8)*\$"
 
 die() { printf 'check_scope: %s\n' "$*" >&2; exit 2; }
 usage() { sed -n '2,25p' "$0" >&2; exit 2; }
@@ -39,7 +48,7 @@ glob_to_regex() {
     if [[ $c == "*" && $next == "*" ]]; then
       if [[ ${glob:i+2:1} == "/" ]]; then out+="(.*/)?"; ((i += 2)); else out+=".*"; ((i += 1)); fi
     elif [[ $c == "*" ]]; then out+="[^/]*"
-    elif [[ $c == "?" ]]; then out+="[^/]"
+    elif [[ $c == "?" ]]; then out+=$ONE_CHAR
     elif [[ $REGEX_SPECIALS == *"$c"* ]]; then out+="\\$c"
     else out+=$c
     fi
@@ -65,11 +74,24 @@ load_whitelist() {
   ((${#allow[@]})) || die "whitelist has no allow patterns: $1"
 }
 
-# Tracked files of <dir> matched by the loaded whitelist.
-tracked_in_scope() {
-  git -C "$1" -c core.quotePath=false ls-files |
-    { grep -E -f <(printf '%s\n' "${allow[@]}") || true; } |
-    if ((${#deny[@]})); then { grep -v -E -f <(printf '%s\n' "${deny[@]}") || true; }; else cat; fi
+# Is <path> allowed and not denied? A name that is not valid UTF-8 is never in scope.
+in_scope() {
+  local re ok=1
+  [[ $1 =~ $UTF8_NAME ]] || return 1
+  for re in "${allow[@]}"; do [[ $1 =~ $re ]] && { ok=0; break; }; done
+  for re in ${deny[@]+"${deny[@]}"}; do [[ $1 =~ $re ]] && { ok=1; break; }; done
+  return "$ok"
+}
+
+# Sets printable: <path> as is, or shell-quoted if it has control characters (one line per file).
+to_printable() {
+  if [[ $1 == *[[:cntrl:]]* ]]; then printf -v printable '%q' "$1"; else printable=$1; fi
+}
+
+# read_tracked <dir>: sets tracked.
+read_tracked() {
+  mapfile -d "" -t tracked < <(git -C "$1" ls-files -z)
+  wait "$!" || die "git ls-files failed in: $1"
 }
 
 # Could two allow patterns match the same path? Literal paths are tested against the other
@@ -91,8 +113,13 @@ list_mode() {
   (($# == 2)) || usage
   require_worktree "$1"
   load_whitelist "$2"
-  local n=0 file
-  while IFS= read -r file; do printf '%s\n' "$file"; ((n += 1)); done < <(tracked_in_scope "$1")
+  local n=0 file printable
+  local -a tracked=()
+  read_tracked "$1"
+  for file in "${tracked[@]}"; do
+    in_scope "$file" || continue
+    to_printable "$file"; printf '%s\n' "$printable"; ((n += 1))
+  done
   printf '%d tracked file(s) in scope\n' "$n" >&2
 }
 
@@ -101,18 +128,22 @@ overlap_mode() {
   local dir=$1; shift
   require_worktree "$dir"
   local -A owners=() count=()
-  local -a globs=() globs_wl=()
-  local wl file g i j overlaps=0 possible=0
+  local -a globs=() globs_wl=() tracked=()
+  local wl file printable g i j overlaps=0 possible=0
+  read_tracked "$dir"
   for wl in "$@"; do
     load_whitelist "$wl"
-    while IFS= read -r file; do
+    for file in "${tracked[@]}"; do
+      in_scope "$file" || continue
       owners[$file]+="${owners[$file]:+, }$wl"; count[$file]=$((${count[$file]:-0} + 1))
-    done < <(tracked_in_scope "$dir")
+    done
     for g in "${allow_globs[@]}"; do globs+=("$g"); globs_wl+=("$wl"); done
   done
   local -a shared=()
   for file in "${!count[@]}"; do
-    if [[ ${count[$file]} -gt 1 ]]; then shared+=("OVERLAP   $file  (${owners[$file]})"); fi
+    if [[ ${count[$file]} -gt 1 ]]; then
+      to_printable "$file"; shared+=("OVERLAP   $printable  (${owners[$file]})")
+    fi
   done
   overlaps=${#shared[@]}
   ((overlaps == 0)) || printf '%s\n' "${shared[@]}" | LC_ALL=C sort
@@ -158,21 +189,19 @@ git -C "$worktree" rev-parse --verify --quiet "$base^{commit}" >/dev/null || die
 
 load_whitelist "$whitelist"
 
-mapfile -t changed < <(
+mapfile -d "" -t changed < <(
   {
-    git -C "$worktree" diff --name-only --no-renames "$base" HEAD
-    git -C "$worktree" diff --name-only --no-renames HEAD
-    git -C "$worktree" ls-files --others --exclude-standard
-  } | sort -u
+    git -C "$worktree" diff --name-only --no-renames -z "$base" HEAD &&
+      git -C "$worktree" diff --name-only --no-renames -z HEAD &&
+      git -C "$worktree" ls-files -z --others --exclude-standard
+  } | LC_ALL=C sort -zu
 )
+wait "$!" || die "git failed to list changes in: $worktree"
 
 violations=0
 for file in "${changed[@]}"; do
-  [[ -z $file ]] && continue
-  ok=0
-  for re in "${allow[@]}"; do [[ $file =~ $re ]] && { ok=1; break; }; done
-  for re in "${deny[@]}"; do [[ $file =~ $re ]] && { ok=0; break; }; done
-  if ((ok)); then printf 'IN-SCOPE   %s\n' "$file"; else printf 'VIOLATION  %s\n' "$file"; ((violations += 1)); fi
+  to_printable "$file"
+  if in_scope "$file"; then printf 'IN-SCOPE   %s\n' "$printable"; else printf 'VIOLATION  %s\n' "$printable"; ((violations += 1)); fi
 done
 
 printf '\n%d changed file(s), %d violation(s) (base %s)\n' "${#changed[@]}" "$violations" "${base:0:12}"
