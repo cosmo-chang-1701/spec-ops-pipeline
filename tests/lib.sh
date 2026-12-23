@@ -1,7 +1,11 @@
 # Shared helpers for the tests. Everything happens in a throwaway mktemp dir that is
-# deleted on exit; the user's global/system git config is not read.
+# deleted on exit. The caller's GIT_* / SOP_* variables are dropped, the user's global/system
+# git config is not read, and `docker` is a stub that fails, so the real daemon is never used.
 # shellcheck shell=bash
 set -uo pipefail
+
+# An inherited GIT_DIR and friends would point the tests at the caller's repo.
+unset "${!GIT_@}" "${!SOP_@}"
 
 SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../skills/spec-ops-pipeline" && pwd)
 SCRIPTS=$SKILL_DIR/scripts
@@ -11,7 +15,11 @@ trap 'rm -rf "$WORK"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$WORK/gitconfig
 # Keep the user's own spec-ops-pipeline config out of the tests.
 export XDG_CONFIG_HOME=$WORK/xdg
-unset SOP_USER_CONFIG SOP_CONFIG SOP_AUTO_MERGE_RISK SOP_MERGE_METHOD
+# Fake docker for every test; a test's own fake, prepended to PATH later, still wins.
+mkdir -p "$WORK/stubbin"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/stubbin/docker"
+chmod +x "$WORK/stubbin/docker"
+export PATH=$WORK/stubbin:$PATH
 git config --global user.name test
 git config --global user.email test@example.com
 git config --global init.defaultBranch main

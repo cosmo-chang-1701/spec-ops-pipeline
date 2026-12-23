@@ -3,6 +3,8 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 W=$SCRIPTS/worktree.sh
 WT=$SCRIPTS/wt.sh
+# git -C "" means the current directory, so stop if `worktree.sh create` gave no path.
+need_path() { [[ -n $1 ]] || { echo "abort: worktree.sh create returned no path" >&2; exit 1; }; }
 
 section "config: offer_bare_migration"
 std=$(make_repo std)
@@ -206,6 +208,7 @@ check_eq "archive without a run dir: exit 2" "$rc" 2
 section "standard layout lifecycle still works (regression)"
 rm -r "$std/.agents"
 t=$(cd "$std" && bash "$W" create task-one 2>/dev/null | json_get '["worktree_path"]')
+need_path "$t"
 check_eq "task worktree at <parent>/worktrees/<repo>/<slug>" "$t" "$WORK/worktrees/std/task-one"
 echo change >>"$t/a.txt"
 printf 'a.txt\n' >"$WORK/whitelist"
@@ -221,6 +224,7 @@ check_eq "no spec-ops-pipeline worktrees left" "$(cd "$std" && bash "$W" list)" 
 
 section "remove --pr-merged"
 t=$(cd "$std" && bash "$W" create squashed 2>/dev/null | json_get '["worktree_path"]')
+need_path "$t"
 echo squashed >>"$t/a.txt" && git -C "$t" commit -qam squashed
 (cd "$std" && bash "$W" remove squashed >/dev/null 2>&1)
 check "unmerged branch kept without --pr-merged" git -C "$std" show-ref --verify -q refs/heads/sop/squashed
@@ -450,6 +454,7 @@ check "reclaim: worktree removed despite failed rm" test ! -e "$t"
 # A root compose file whose project name is overridden (`name:` / COMPOSE_PROJECT_NAME in .env):
 # the name `docker compose config` resolves is reclaimed too.
 t=$(new_task reclaim-cfgname)
+need_path "$t"
 echo 'services: {}' >"$t/compose.yaml"
 git -C "$t" add compose.yaml && git -C "$t" commit -qm compose
 echo '{"name": "myapp-dev", "networks": {"default": {"name": "myapp-dev_default"}}}' >"$WORK/compose.cfg"
@@ -468,6 +473,7 @@ check_eq "reclaim: no compose file, no compose config" "$(grep -c '|compose conf
 
 # Directory-name normalisation: stage worktrees are named _stage-<id> -> project stage-<id>.
 t=$(cd "$std" && bash "$W" create reclaim-stagebr 2>/dev/null | json_get '["worktree_path"]')
+need_path "$t"
 git -C "$t" commit --allow-empty -qm x
 (cd "$std" && bash "$W" integrate 9 --base HEAD sop/reclaim-stagebr >/dev/null 2>&1)
 set_nets "$(net_json stage-9_default stage-9 172.20.0.0/16)"

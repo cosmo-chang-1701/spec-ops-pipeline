@@ -110,7 +110,7 @@ flowchart LR
 
 ## 系統需求
 
-- **Bash** 與 **git ≥ 2.31**
+- **Bash ≥ 4.4** 與 **git ≥ 2.31**
 - **python3**（用於讀取與輸出 JSON 設定）
 - 支援 skill 與 subagent 的 agent 執行環境：
   [Claude Code](https://docs.claude.com/en/docs/claude-code)、Codex CLI 或 Antigravity CLI
@@ -374,9 +374,10 @@ tests/auth/          # 結尾的 / 代表整個目錄
 
 ## 測試
 
-測試會在暫存目錄中建立拋棄式 repository，不讀取你的全域與系統 git 設定，並在結束時自動清理：
+測試會在暫存目錄中建立拋棄式 repository，不讀取你的全域與系統 git 設定，絕不使用真正的 Docker（以一律失敗的替身取代），並在結束時自動清理：
 
 ```bash
+bash tests/lib_test.sh
 bash tests/worktree_test.sh
 bash tests/migrate_bare_test.sh
 bash tests/check_scope_test.sh
