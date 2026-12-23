@@ -21,8 +21,16 @@
 #   !src/auth/secrets.ts # leading ! forbids, overriding positive matches
 #   # comments and blank lines are ignored
 #
+# ASCII and Unicode whitespace (including U+FEFF) is trimmed around each pattern and after "!".
+# A pattern that would silently match nothing is refused (exit 2): not valid UTF-8; with a
+# control or invisible format character (U+200C / U+200D only at its start or end); empty
+# after "!"; with a leading "/" or a "." / ".." component; and, on "!" lines, a "#" directly
+# after a non-blank character. Comments may contain anything.
+#
+# <worktree> / <dir> must be the root of a git work tree, not a subdirectory.
+#
 # Exit: 0 = all in scope / no overlap, 1 = violations / OVERLAP found (listed on stdout),
-#       2 = usage or git error.
+#       2 = usage, whitelist or git error.
 set -euo pipefail
 # Match bytes, so that the result does not depend on the caller's locale.
 export LC_ALL=C
@@ -46,9 +54,16 @@ readonly BLANKS=(
   $'\xe2\x80\x86' $'\xe2\x80\x87' $'\xe2\x80\x88' $'\xe2\x80\x89' $'\xe2\x80\x8a'
   $'\xe2\x80\xa8' $'\xe2\x80\xa9' $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe3\x80\x80' $'\xef\xbb\xbf'
 )
+# Characters no pattern may contain, as UTF-8 bytes: ASCII controls other than whitespace,
+# U+00AD, 061C, 180E, 200B, 200E, 200F, 202A-202E, 2060-2064, 2066-206F, 3164 and FEFF.
+banned=$'[\x01-\x08\x0e-\x1f\x7f]|\xc2\xad|\xd8\x9c|\xe1\xa0\x8e|\xe2\x80[\x8b\x8e\x8f\xaa-\xae]'
+banned+=$'|\xe2\x81[\xa0-\xa4\xa6-\xaf]|\xe3\x85\xa4|\xef\xbb\xbf'
+readonly BANNED=$banned
+# U+200C / U+200D are part of some names, but not at either end of a pattern.
+readonly JOINER=$'\xe2\x80[\x8c\x8d]'
 
 die() { printf 'check_scope: %s\n' "$*" >&2; exit 2; }
-usage() { sed -n '2,25p' "$0" >&2; exit 2; }
+usage() { sed -n '2,33p' "$0" >&2; exit 2; }
 
 # Glob -> anchored ERE. `**/` = zero or more dirs, `**` = anything, `*` / `?` stay in one segment.
 glob_to_regex() {
@@ -78,19 +93,49 @@ trim() {
   done
 }
 
+# Is <string> ending in one of the BLANKS?
+ends_blank() {
+  local blank
+  for blank in "${BLANKS[@]}"; do [[ $1 == *"$blank" ]] && return 0; done
+  return 1
+}
+
+# check_pattern <file> <line number> <pattern>: dies if the pattern could silently match nothing.
+check_pattern() {
+  local why="" shown
+  if [[ -z $3 ]]; then why="empty pattern"
+  elif ! valid_name "$3"; then why="pattern is not valid UTF-8"
+  elif [[ $3 =~ $BANNED || $3 =~ ^$JOINER || $3 =~ $JOINER$ ]]; then why="invisible or control character"
+  elif [[ $3 == /* ]]; then why="leading / (paths are relative to the repo root)"
+  elif [[ /$3/ == */./* || /$3/ == */../* ]]; then why="'.' or '..' path component"
+  else return 0
+  fi
+  printf -v shown '%q' "$3"
+  die "$1:$2: $why: $shown"
+}
+
 # load_whitelist <file>: sets allow/deny (regexes) and allow_globs (raw allow patterns).
 load_whitelist() {
-  local line trimmed
+  local line head trimmed shown n=0
   [[ -r $1 ]] || die "whitelist not readable: $1"
   allow=() deny=() allow_globs=()
   while IFS= read -r line || [[ -n $line ]]; do
-    trim "${line%%#*}"; line=$trimmed
-    [[ -z $line ]] && continue
-    if [[ $line == !* ]]; then
-      trim "${line#!}"
+    ((n += 1))
+    head=${line%%#*}
+    trim "$head"
+    [[ -z $trimmed ]] && continue
+    if [[ $trimmed == !* ]]; then
+      # Cutting at such a "#" would shorten the deny pattern.
+      if [[ $head != "$line" ]] && ! ends_blank "$head"; then
+        printf -v shown '%q' "$line"
+        die "$1:$n: '#' directly after a non-blank character: $shown"
+      fi
+      trim "${trimmed#!}"
+      check_pattern "$1" "$n" "$trimmed"
       deny+=("$(glob_to_regex "$trimmed")")
     else
-      allow+=("$(glob_to_regex "$line")"); allow_globs+=("$line")
+      check_pattern "$1" "$n" "$trimmed"
+      allow+=("$(glob_to_regex "$trimmed")"); allow_globs+=("$trimmed")
     fi
   done <"$1"
   ((${#allow[@]})) || die "whitelist has no allow patterns: $1"
@@ -130,9 +175,15 @@ may_overlap() {
   [[ $pa == "$pb"* || $pb == "$pa"* ]]
 }
 
+# <dir> must be a work tree root: from a subdirectory, ls-files would see only that subtree.
 require_worktree() {
+  local inside prefix
   [[ -d $1 ]] || die "directory not found: $1"
-  git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "not a git work tree: $1"
+  inside=$(git -C "$1" rev-parse --is-inside-work-tree 2>/dev/null) && [[ $inside == true ]] ||
+    die "not a git work tree: $1"
+  prefix=$(git -C "$1" rev-parse --show-prefix) || die "git rev-parse failed in: $1"
+  [[ -z $prefix ]] ||
+    die "not the worktree root: $1 (use $(git -C "$1" rev-parse --show-toplevel))"
 }
 
 list_mode() {
@@ -208,7 +259,7 @@ done
 
 [[ -d $worktree ]] || die "worktree not found: $worktree"
 [[ -r $whitelist ]] || die "whitelist not readable: $whitelist"
-git -C "$worktree" rev-parse --git-dir >/dev/null 2>&1 || die "not a git worktree: $worktree"
+require_worktree "$worktree"
 
 if [[ -z $base ]]; then
   base_file="$(git -C "$worktree" rev-parse --absolute-git-dir)/sop-base"

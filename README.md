@@ -398,6 +398,14 @@ tests/auth/          # trailing / means the whole directory
 !src/auth/secrets.ts # leading ! forbids, overriding positive matches
 ```
 
+Surrounding whitespace is ignored, and a comment may contain anything. `check_scope.sh` exits 2, naming the file and line, for a pattern that would silently match nothing:
+
+- not valid UTF-8, or containing a control or invisible format character (such as a zero-width space; the zero-width joiner and non-joiner are refused only at the start or end);
+- empty after `!`, starting with `/`, or with a `.` or `..` path component (including a leading `./`);
+- on a `!` line, a `#` directly after a non-blank character (put a space before a comment).
+
+The directory given to it must be the root of the worktree, not a subdirectory.
+
 ## Project structure
 
 ```text
