@@ -21,6 +21,8 @@
 # SOP_LEAD_MODEL=gemini-4-hydrogen-high when Neon is out of quota), or gemini-4 (default, also
 # for Gemini Neon..., Gemini Carbon... or any unrecognised model or missing file). The older
 # Gemini 4 ... names still match. Reported in detected_by as model:<profile>(settings|default).
+# The Gemini scout runs on Helium (gemini-helium-high); under the claude profile it uses the
+# worker model.
 # Session split: SOP_SESSION_SPLIT = never (default: continue in the same session at phase 2),
 # always (fresh session for phase 2), or auto (split with an H-risk task, 3+ tasks, or staged
 # mode); reported as "session_split".
@@ -32,8 +34,14 @@ readonly VALID_ECOSYSTEMS="claude gemini codex"
 die() { printf 'detect_runtime: %s\n' "$*" >&2; exit 2; }
 
 json_escape() {
-  local s=$1
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}
+  local s=$1 i c hex
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/\\r}
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    for ((i = 1; i < 32; i++)); do
+      printf -v hex '%02x' "$i"; printf -v c "\\x$hex"
+      s=${s//"$c"/\\u00$hex}
+    done
+  fi
   printf '%s' "$s"
 }
 
@@ -41,13 +49,26 @@ is_valid_ecosystem() { [[ " $VALID_ECOSYSTEMS " == *" $1 "* ]]; }
 
 has_env_prefix() {
   # Succeeds if any exported variable name matches the ERE (anchored at name start).
-  compgen -e | grep -Eq "^($1)"
+  # grep must read all of the input: an early exit can break the pipe and, under pipefail,
+  # turn a match into "not found". grep also stops early when writing to /dev/null itself.
+  compgen -e | grep -E "^($1)" | cat >/dev/null
 }
 
 gemini_configured_model() {
   local settings="$HOME/.gemini/antigravity-cli/settings.json"
   [[ -r $settings ]] || return 0
-  # First `"model": "..."` string; never fails the script.
+  # The top-level "model" string; never fails the script.
+  if command -v python3 >/dev/null 2>&1 && python3 -I -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8-sig") as f:
+    data = json.load(f)
+model = data.get("model") if isinstance(data, dict) else None
+if isinstance(model, str):
+    sys.stdout.buffer.write(model.encode("utf-8", "replace"))
+' "$settings" 2>/dev/null; then
+    return 0
+  fi
+  # No python3 or unparsable JSON: the first `"model": "..."` that starts a line.
   awk '/^[[:space:]]*"model"[[:space:]]*:[[:space:]]*"/{sub(/^[^:]*:[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit}' "$settings" 2>/dev/null || true
 }
 
@@ -56,7 +77,7 @@ while (($#)); do
   case $1 in
     --agent) [[ $# -ge 2 ]] || die "--agent needs a value"; agent_flag=$2; shift 2 ;;
     --agent=*) agent_flag=${1#*=}; shift ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 { if (!/^#/) exit; print }' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done

@@ -35,5 +35,21 @@ bash "$R" "$WORK/x.log" >/dev/null 2>&1; rc=$?
 check_eq "missing command: exit 2" "$rc" 2
 SOP_LOG_TAIL=abc bash "$R" "$WORK/x.log" true >/dev/null 2>&1; rc=$?
 check_eq "bad SOP_LOG_TAIL: exit 2" "$rc" 2
+out=$(SOP_LOG_TAIL=08 bash "$R" "$WORK/logs/oct.log" 'seq 20; exit 1')
+check_eq "SOP_LOG_TAIL=08 is decimal 8" "$(wc -l <<<"$out")" 10
+out=$(SOP_LOG_TAIL=010 bash "$R" "$WORK/logs/oct.log" 'seq 20; exit 1')
+check_eq "SOP_LOG_TAIL=010 is decimal 10" "$(wc -l <<<"$out")" 12
+check "--help documents the unwritable log" grep -q 'cannot be written' <<<"$(bash "$R" --help)"
+
+section "unwritable log"
+mkdir "$WORK/dir.log"
+out=$(bash "$R" "$WORK/dir.log" "touch '$WORK/ran'" 2>/dev/null); rc=$?
+check_eq "log is a directory: exit 2" "$rc" 2
+check_eq "no exit= line" "$out" ""
+check "command not run" test ! -e "$WORK/ran"
+touch "$WORK/file"
+out=$(bash "$R" "$WORK/file/x.log" "touch '$WORK/ran'" 2>/dev/null); rc=$?
+check_eq "log directory cannot be created: exit 2" "$rc" 2
+check "command still not run" test ! -e "$WORK/ran"
 
 finish
