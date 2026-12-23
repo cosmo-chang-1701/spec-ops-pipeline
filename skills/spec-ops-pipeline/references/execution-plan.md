@@ -174,7 +174,9 @@ line):
    manual commands in the final summary.
 4. Merge when the [auto-merge rules](#auto-merge-modes) hold (`merge == "auto"`,
    `ever_rejected == false`, `worker_tier` not escalated): `pr.sh merge <pr> --method
-   <merge_method>` → status `merged`. In Claude Code run it with `run_in_background` so
+   <merge_method>` → status `merged`. If its JSON has `"branch_deleted":false`, the status is
+   still `merged` (and `pr_state` is cleared): record its `reason` as `branch_kept` and list the
+   kept branch and reason in the final summary; do not delete the branch by hand. In Claude Code run it with `run_in_background` so
    waiting for CI does not hold up the other tasks. Exit 1: record `pr_state`
    (`checks-failed`, `checks-timeout`, `merge-refused`, `merge-pending`), leave the PR open and
    report it. `merge-pending` means `gh` accepted the merge (the PR is queued) but GitHub does
@@ -204,6 +206,10 @@ Never silently drop a task or its dependents.
   it with `pr.sh merge` only when **every** task meets the
   [auto-merge rules](#auto-merge-modes).
   Record the PR as `final_pr` (and a non-success result as `final_pr_state`) in `state.json`.
+  If its `merged` JSON has `"branch_deleted":false`, record the `reason` as
+  `final_pr_branch_kept`.
+- The final summary lists every kept remote branch (`branch_kept`, `final_pr_branch_kept`)
+  with its reason. The Lead does not delete it by hand.
 - Then the [cleanup](#6a-cleanup): without a question if the approval covers `auto_cleanup`,
   otherwise only after the user agrees.
 
@@ -215,7 +221,9 @@ fast-forward moves `source_worktree`'s HEAD). Log each script call through `run_
    merged at §4a is already `merged`). If a `MERGED` PR has `pr_state` (`final_pr_state`)
    `merge-pending`, first run `pr.sh merge <pr> --method <merge_method>`: it only deletes the
    kept remote branch (a branch with newer commits than the PR merged stays); once it reports
-   `merged`, clear `pr_state` / `final_pr_state`. Tasks with an open or closed PR, local-only commits, or
+   `merged`, clear `pr_state` / `final_pr_state`, and set `branch_kept` (`final_pr_branch_kept`)
+   to its `reason` when `branch_deleted` is false, else `null`; with `false` the final summary
+   lists the kept branch and reason, and the Lead does not delete it by hand. Tasks with an open or closed PR, local-only commits, or
    status `deferred` / `escalated` are left alone and listed.
 2. **Remove** — `independent`: for each task whose PR is merged,
    `worktree.sh remove <slug> --pr-merged` → status `cleaned`. `staged`: once `final_pr` is
@@ -260,13 +268,14 @@ It records facts only — decisions stay in `plan.md` and the specs.
   "current_stage": 1,
   "final_pr": null,
   "final_pr_state": null,
+  "final_pr_branch_kept": null,
   "stages": [
     {"n": 1, "status": "pending", "tasks": ["fix-auth-token", "add-rate-limit", "drop-dead-helpers"]},
     {"n": 2, "status": "pending", "tasks": ["migrate-callers"]}
   ],
   "tasks": {
     "fix-auth-token": {"stage": 1, "status": "pending", "worker_tier": "standard", "round": 0, "worktree": null, "open_findings": [],
-                       "risk": "H", "merge": "manual", "ever_rejected": false, "pr": null, "pr_state": null}
+                       "risk": "H", "merge": "manual", "ever_rejected": false, "pr": null, "pr_state": null, "branch_kept": null}
   }
 }
 ```
@@ -287,6 +296,9 @@ It records facts only — decisions stay in `plan.md` and the specs.
 - `auto_cleanup` is `false` if the user said "no cleanup" at the checkpoint, whatever the
   config says. `final_pr` / `final_pr_state` are the `staged` run's single PR and its last
   non-success `pr.sh` result (`null` in `independent` mode).
+- `branch_kept` (per task) and `final_pr_branch_kept`: the `reason` of a `merged` result with
+  `"branch_deleted":false` (the PR is merged but its remote branch was not confirmed gone);
+  otherwise `null`.
 - `docker_prune` is `true` only when the checkpoint line said `prune: ask` and the user
   approved without "no prune"; otherwise `false` (the Lead asks when the pool turns out short).
 - `approval` quotes what the user approved at the checkpoint; a resumed Lead never assumes

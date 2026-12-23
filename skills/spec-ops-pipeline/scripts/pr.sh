@@ -17,6 +17,8 @@
 #       run merge again once it is MERGED: an already merged PR only loses its branch.
 #       The branch is deleted only while its tip is still the PR's head commit; one with newer
 #       commits (or an unreadable head commit) is kept, with a warning.
+#       A "merged" line has "branch_deleted":true (the head branch is no longer on origin) or
+#       false with a "reason" (still on origin, "cannot tell", or unknown head branch).
 #       Never uses --admin and never bypasses branch protection. A PR without any checks is
 #       merged after one retry.
 #   pr.sh state <pr-url|number>
@@ -164,19 +166,34 @@ pr_view() {
 
 # merged <pr> <method> <head>: GitHub says MERGED, so drop the remote head branch and report.
 # The lease deletes it only while its tip is what the PR merged, so newer commits survive.
+# When the push deleted nothing, origin itself says whether the branch is still there.
 merged() {
-  local head=$3 oid
+  local head=$3 oid deleted=false reason="" kept="" rc=0 extra
   oid=$(gh pr view "$1" --json headRefOid --jq .headRefOid 2>/dev/null) || oid=""
   if [[ -z $head ]]; then
     warn "cannot tell the PR's head branch; no remote branch deleted"
+    reason="cannot tell the PR's head branch"
   elif [[ -z $oid ]]; then
     # An empty lease value would mean "must not exist", so do not push at all.
     warn "cannot read the PR's head commit; kept remote branch $head"
+    kept="still on origin: cannot read the PR's head commit"
+  elif git push --quiet --force-with-lease="refs/heads/$head:$oid" origin ":refs/heads/$head" >&2 2>&1; then
+    deleted=true
   else
-    git push --quiet --force-with-lease="refs/heads/$head:$oid" origin ":refs/heads/$head" >&2 2>&1 ||
-      warn "did not delete remote branch $head (already gone, moved since the merge, or refused)"
+    warn "did not delete remote branch $head (already gone, moved since the merge, or refused)"
+    kept="still on origin: moved since the merge, or the deletion was refused"
   fi
-  printf '{"state":"merged","pr":"%s","method":"%s"}\n' "$(json_escape "$1")" "$2"
+  if [[ -n $kept ]]; then
+    git ls-remote --exit-code --heads origin "refs/heads/$head" >/dev/null 2>&1 || rc=$?
+    case $rc in
+      0) reason=$kept ;;
+      2) deleted=true ;;
+      *) reason="cannot tell" ;;
+    esac
+  fi
+  extra="\"branch_deleted\":$deleted"
+  [[ $deleted == true ]] || extra+=",\"reason\":\"$(json_escape "$reason")\""
+  printf '{"state":"merged","pr":"%s","method":"%s",%s}\n' "$(json_escape "$1")" "$2" "$extra"
 }
 
 cmd_merge() {
