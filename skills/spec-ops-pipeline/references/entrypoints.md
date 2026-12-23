@@ -25,7 +25,10 @@ and the user chooses to resume. Do not redo steps 0–2.
    ([models.md](models.md#worker-tier)). A task recorded as `approved` continues
    with its commit; `committed` (with `pr_enabled`) re-runs `pr.sh open` (it reuses an open PR);
    `pr-open` with `merge: auto`, no `pr_state` and the merge conditions met re-runs `pr.sh merge`
-   ([execution-plan.md §4a](execution-plan.md#4a-after-approve-independent-mode)).
+   ([execution-plan.md §4a](execution-plan.md#4a-after-approve-independent-mode)). A PR with
+   `pr_state` (staged: `final_pr_state`) `merge-pending` is checked with `pr.sh state <pr>`:
+   once `MERGED` → status `merged` and follow the `merge-pending` rule of
+   [execution-plan.md §6a](execution-plan.md#6a-cleanup) step 1; otherwise leave it.
 5. Continue at step 3 for `current_stage`.
 
 ## Cleanup (after the user merges)

@@ -12,9 +12,13 @@
 #       recorded by `worktree.sh create`/`integrate`, or --base) must already be on
 #       origin/<branch> — otherwise the PR would carry commits nobody pushed.
 #   pr.sh merge <pr-url|number> --method squash|merge|rebase [--timeout <seconds>]
-#       Wait for the PR's checks, merge it, then delete the remote head branch. Never uses
-#       --admin and never bypasses branch protection. A PR without any checks is merged
-#       after one retry.
+#       Wait for the PR's checks, merge it, then delete the remote head branch once GitHub
+#       says the PR is MERGED. A PR that is only queued is "merge-pending" (branch kept);
+#       run merge again once it is MERGED: an already merged PR only loses its branch.
+#       The branch is deleted only while its tip is still the PR's head commit; one with newer
+#       commits (or an unreadable head commit) is kept, with a warning.
+#       Never uses --admin and never bypasses branch protection. A PR without any checks is
+#       merged after one retry.
 #   pr.sh state <pr-url|number>
 #       Report the PR's state (OPEN, MERGED or CLOSED) and head branch, e.g. to clean up a task
 #       once the user merged its PR.
@@ -22,17 +26,25 @@
 # <branch> defaults to origin's default branch (refs/remotes/origin/HEAD, else asked from origin).
 # stdout is one JSON line; gh/git chatter goes to stderr. Exit: 0 = done, 1 = not done (the
 # JSON says why: "ok":false / "state":"checks-failed"|"checks-timeout"|"merge-refused"|
-# "unknown"), 2 = usage error.
-# Env: SOP_PR_TIMEOUT (seconds to wait for checks, default 1800), SOP_PR_CHECKS_DELAY
-# (seconds before re-asking a PR that reports no checks yet, default 20).
+# "merge-pending"|"unknown"), 2 = usage error.
+# Env: SOP_PR_TIMEOUT (seconds to wait for checks, default 1800; 0 is rejected),
+# SOP_PR_CHECKS_DELAY (seconds before re-asking a PR that reports no checks yet, or the
+# merge state of a PR not MERGED yet after `gh pr merge`, default 20).
 set -euo pipefail
 
 die() { printf 'pr: %s\n' "$*" >&2; exit 2; }
 warn() { printf 'pr: %s\n' "$*" >&2; }
+usage() { awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; }
 
 json_escape() {
-  local s=$1
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}
+  local s=$1 i c hex
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/\\r}
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    for ((i = 1; i < 32; i++)); do
+      printf -v hex '%02x' "$i"; printf -v c "\\x$hex"
+      s=${s//"$c"/\\u00$hex}
+    done
+  fi
   printf '%s' "$s"
 }
 
@@ -101,6 +113,8 @@ cmd_open() {
   [[ -n $into ]] || die "open: cannot tell origin's default branch (pass --into)"
 
   fail() { not_done ok false "$1" ",\"branch\":\"$(json_escape "$branch")\",\"into\":\"$(json_escape "$into")\""; }
+  git -C "$worktree" rev-parse --verify --quiet "$base^{commit}" >/dev/null ||
+    die "open: base does not resolve to a commit: $base"
   [[ -z $(git -C "$worktree" status --porcelain) ]] || fail "dirty"
   count=$(git -C "$worktree" rev-list --count "$base..HEAD")
   ((count > 0)) || fail "nothing-to-pr"
@@ -143,8 +157,30 @@ wait_for_checks() {
   return "$rc"
 }
 
+# pr_view <pr>: prints "<state> <head branch>".
+pr_view() {
+  gh pr view "$1" --json state,headRefName --jq '.state + " " + .headRefName' 2>/dev/null
+}
+
+# merged <pr> <method> <head>: GitHub says MERGED, so drop the remote head branch and report.
+# The lease deletes it only while its tip is what the PR merged, so newer commits survive.
+merged() {
+  local head=$3 oid
+  oid=$(gh pr view "$1" --json headRefOid --jq .headRefOid 2>/dev/null) || oid=""
+  if [[ -z $head ]]; then
+    warn "cannot tell the PR's head branch; no remote branch deleted"
+  elif [[ -z $oid ]]; then
+    # An empty lease value would mean "must not exist", so do not push at all.
+    warn "cannot read the PR's head commit; kept remote branch $head"
+  else
+    git push --quiet --force-with-lease="refs/heads/$head:$oid" origin ":refs/heads/$head" >&2 2>&1 ||
+      warn "did not delete remote branch $head (already gone, moved since the merge, or refused)"
+  fi
+  printf '{"state":"merged","pr":"%s","method":"%s"}\n' "$(json_escape "$1")" "$2"
+}
+
 cmd_merge() {
-  local pr=${1:-} method="" timeout_s=${SOP_PR_TIMEOUT:-1800} rc=0 head merge_out
+  local pr=${1:-} method="" timeout_s=${SOP_PR_TIMEOUT:-1800} rc=0 head="" merge_out view state=""
   [[ -n $pr && $pr != --* ]] || die "merge: usage: pr.sh merge <pr-url|number> --method squash|merge|rebase"
   shift
   while (($#)); do
@@ -155,25 +191,39 @@ cmd_merge() {
     esac
   done
   case $method in squash|merge|rebase) ;; *) die "merge: --method must be squash, merge or rebase" ;; esac
-  [[ $timeout_s =~ ^[0-9]+$ ]] || die "merge: timeout must be a number of seconds"
+  [[ $timeout_s =~ ^[0-9]+$ && $timeout_s =~ [1-9] ]] ||
+    die "merge: timeout must be a positive number of seconds"
 
   fail() { not_done state "\"$1\"" "$2" ",\"pr\":\"$(json_escape "$pr")\""; }
+  # Merged earlier (by the user or a merge queue): nothing to wait for or to merge.
+  view=$(pr_view "$pr") || view=""
+  read -r state head <<<"$view" || true
+  if [[ $state == MERGED ]]; then
+    merged "$pr" "$method" "$head"
+    return
+  fi
+
   wait_for_checks "$pr" "$timeout_s" || rc=$?
   ((rc != 124)) || fail checks-timeout "checks did not finish within ${timeout_s}s"
   ((rc == 0)) || fail checks-failed "a check failed"
 
-  head=$(gh pr view "$pr" --json headRefName --jq .headRefName 2>/dev/null || true)
   merge_out=$(gh pr merge "$pr" "--$method" 2>&1) || fail merge-refused "$(tail -n 1 <<<"$merge_out")"
-  if [[ -n $head ]]; then
-    git push --quiet origin --delete "$head" >&2 2>&1 || warn "could not delete remote branch $head"
+  # Exit 0 may only mean "queued"; deleting the head branch would then close the PR.
+  view=$(pr_view "$pr") || view=""
+  if [[ ${view%% *} != MERGED ]]; then
+    sleep "${SOP_PR_CHECKS_DELAY:-20}"
+    view=$(pr_view "$pr") || view=""
   fi
-  printf '{"state":"merged","pr":"%s","method":"%s"}\n' "$(json_escape "$pr")" "$method"
+  read -r state head <<<"$view" || true
+  [[ $state == MERGED ]] ||
+    fail merge-pending "gh pr merge succeeded but the PR is not reported MERGED; remote branch kept"
+  merged "$pr" "$method" "$head"
 }
 
 cmd_state() {
   local pr=${1:-} out state head
   [[ -n $pr && $pr != --* && $# -eq 1 ]] || die "state: usage: pr.sh state <pr-url|number>"
-  out=$(gh pr view "$pr" --json state,headRefName --jq '.state + " " + .headRefName' 2>/dev/null) ||
+  out=$(pr_view "$pr") ||
     not_done state '"unknown"' "gh cannot read the PR" ",\"pr\":\"$(json_escape "$pr")\""
   read -r state head <<<"$out"
   printf '{"state":"%s","pr":"%s","head":"%s"}\n' \
@@ -185,6 +235,6 @@ case ${1:-} in
   open) shift; cmd_open "$@" ;;
   merge) shift; cmd_merge "$@" ;;
   state) shift; cmd_state "$@" ;;
-  -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help) usage ;;
   *) die "usage: pr.sh preflight|open|merge|state ... (see --help)" ;;
 esac
