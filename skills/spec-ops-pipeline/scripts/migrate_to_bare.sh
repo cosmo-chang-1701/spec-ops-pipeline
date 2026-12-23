@@ -35,8 +35,14 @@ die() { printf 'migrate_to_bare: %s\n' "$*" >&2; exit 2; }
 warn() { printf 'migrate_to_bare: %s\n' "$*" >&2; }
 
 json_escape() {
-  local s=$1
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}
+  local s=$1 i c hex
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/\\r}
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    for ((i = 1; i < 32; i++)); do
+      printf -v hex '%02x' "$i"; printf -v c "\\x$hex"
+      s=${s//"$c"/\\u00$hex}
+    done
+  fi
   printf '%s' "$s"
 }
 json_str() { printf '"%s"' "$(json_escape "$1")"; }
@@ -63,14 +69,14 @@ snapshot() {
     printf '\0--staged--\0'
     git -C "$1" diff --cached --binary --no-color --no-ext-diff --no-textconv
     printf '\0--worktree--\0'
-    git -C "$1" diff HEAD --binary --no-color --no-ext-diff --no-textconv
+    git -C "$1" diff HEAD --binary --no-color --no-ext-diff --no-textconv --
   } | sha256sum | cut -d' ' -f1
 }
 
 # Populates: REPO BRANCH DEFAULT_BRANCH WT BARE TMP DIRTY BLOCKERS WARNINGS LINKED_OLD LINKED_NEW
 #            ROOT_LINKS
 inspect() {
-  local common git_dir path branch prunable rel entry f name
+  local common git_dir path branch prunable locked head rel entry f name
   BLOCKERS=() WARNINGS=() LINKED_OLD=() LINKED_NEW=() ROOT_LINKS=()
   BRANCH="" DEFAULT_BRANCH="" WT="" DIRTY=false
   common=$(git rev-parse --path-format=absolute --git-common-dir)
@@ -79,7 +85,7 @@ inspect() {
     BLOCKERS+=("already a bare-repo worktree layout")
     return 0
   fi
-  REPO=$(git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /, ""); print; exit}')
+  REPO=$(git worktree list --porcelain | awk '/^worktree / && !seen++ { print substr($0, 10) }')
   git_dir="$REPO/.git" BARE="$REPO/.bare" TMP="$REPO/$TMP_NAME"
 
   if [[ $common != "$git_dir" || ! -d $git_dir || -L $git_dir ]]; then
@@ -133,11 +139,12 @@ inspect() {
   done
   shopt -u dotglob nullglob
 
-  while IFS=$'\t' read -r path branch prunable; do
+  # Every field is non-empty (read collapses adjacent tabs); path is last so it may hold tabs.
+  while IFS=$'\t' read -r prunable locked head branch path; do
     if [[ $branch == "$BRANCH_PREFIX"* || $branch == "$STAGE_PREFIX"* ]]; then
       BLOCKERS+=("worktree of an earlier spec-ops-pipeline run still exists: $path ($branch); finish or remove it first")
-    elif ((prunable)); then
-      WARNINGS+=("stale worktree entry $path (git worktree prune removes it)")
+    elif ((prunable)) || [[ ! -d $path ]]; then
+      warn_stale "$path" "$branch" "$head" "$locked"
     else
       LINKED_OLD+=("$path")
       if [[ $path == "$REPO"/* && -n $WT ]]; then LINKED_NEW+=("$WT/${path#"$REPO"/}")
@@ -145,9 +152,11 @@ inspect() {
       fi
     fi
   done < <(git -C "$REPO" worktree list --porcelain | awk '
-    function flush() { if (n > 1 && path != "") print path "\t" branch "\t" prunable }
-    /^worktree / { flush(); n++; path = substr($0, 10); branch = ""; prunable = 0; next }
+    function flush() { if (n > 1 && path != "") print prunable "\t" locked "\t" head "\t" branch "\t" path }
+    /^worktree / { flush(); n++; path = substr($0, 10); branch = "(detached)"; head = "(unknown)"; prunable = locked = 0; next }
+    /^HEAD /     { head = substr($0, 6); next }
     /^branch /   { branch = substr($0, 8); sub(/^refs\/heads\//, "", branch); next }
+    /^locked/    { locked = 1; next }
     /^prunable/  { prunable = 1; next }
     END          { flush() }')
 
@@ -157,6 +166,17 @@ inspect() {
     [[ -e $REPO/$f || -L $REPO/$f ]] && ROOT_LINKS+=("$f")
   done
   collect_warnings
+}
+
+# warn_stale <path> <branch> <head> <locked 0|1>: an entry that is left as it is.
+warn_stale() {
+  local path=$1 note=""
+  [[ $2 != "(detached)" ]] || note=" (detached HEAD $3)"
+  if (($4)); then
+    WARNINGS+=("locked worktree $path$note is missing; it may be on unmounted media, so do not prune it if it can come back; after remounting run: git -C ${WT:-$REPO/<branch>} worktree repair $path")
+  else
+    WARNINGS+=("stale worktree entry $path$note (git worktree prune removes it)")
+  fi
 }
 
 collect_warnings() {
