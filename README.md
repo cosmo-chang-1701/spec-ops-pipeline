@@ -134,7 +134,7 @@ The full procedure lives in [SKILL.md](skills/spec-ops-pipeline/SKILL.md).
 
 ## Requirements
 
-- **Bash** and **git ≥ 2.31**
+- **Bash ≥ 4.4** and **git ≥ 2.31**
 - **python3** (used to read and emit JSON configuration)
 - An agent runtime that supports skills and subagents:
   [Claude Code](https://docs.claude.com/en/docs/claude-code), Codex CLI, or Antigravity CLI
@@ -418,9 +418,10 @@ tests/auth/          # trailing / means the whole directory
 ## Testing
 
 The tests create throwaway repositories in a temporary directory, ignore your global and
-system git config, and clean up on exit:
+system git config, never use the real Docker (a failing stub stands in), and clean up on exit:
 
 ```bash
+bash tests/lib_test.sh
 bash tests/worktree_test.sh
 bash tests/migrate_bare_test.sh
 bash tests/check_scope_test.sh
