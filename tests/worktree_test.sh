@@ -479,6 +479,87 @@ check_eq "exit 0" "$rc" 0
 check "live worktree removed" test ! -e "$WORK/twice.live"
 check "stale entry left" bash -c "git -C '$m' worktree list --porcelain | grep -qxF 'worktree $stale'"
 
+section "remove: locked and present"
+mdremove() { (cd "$m" && PATH="$WORK/dockershim:$PATH" bash "$W" remove "$@"); }
+t=$(m_task held); need_path "$t"
+git -C "$m" worktree lock --reason "keep me" "$t"
+printf 'held\t%s\n' "$t" >"$DOCKER_ROWS"
+for flag in "" --force; do
+  : >"$DOCKER_LOG"
+  err=$(mdremove held $flag 2>&1); rc=$?
+  check_eq "locked $flag: exit 2" "$rc" 2
+  check "locked $flag: names the lock and unlock" grep -q "locked keep me.*git worktree unlock" <<<"$err"
+  check_eq "locked $flag: docker not called" "$(wc -l <"$DOCKER_LOG")" 0
+done
+check "locked: directory kept" test -f "$t/a.txt"
+check "locked: branch kept" has_branch "$m" sop/held
+
+section "remove: two entries share a path"
+d=$(make_repo dup); dp=$WORK/worktrees/dup
+(cd "$d" && bash "$W" create a >/dev/null 2>&1 && bash "$W" create b >/dev/null 2>&1)
+rm -r "$dp/a" && mv "$dp/b" "$dp/a" && git -C "$d" worktree repair "$dp/a" >/dev/null 2>&1
+printf 'a\t%s\n' "$dp/a" >"$DOCKER_ROWS"
+dup_refused() { # <label>
+  local n
+  for n in a b; do
+    : >"$DOCKER_LOG"
+    (cd "$d" && PATH="$WORK/dockershim:$PATH" bash "$W" remove "$n" --force >/dev/null 2>&1); rc=$?
+    check_eq "$1: remove $n: exit 2" "$rc" 2
+    check_eq "$1: remove $n: docker not called" "$(wc -l <"$DOCKER_LOG")" 0
+    check "$1: remove $n: branch kept" has_branch "$d" "sop/$n"
+  done
+  check_eq "$1: both entries kept" "$(git -C "$d" worktree list --porcelain | grep -cxF "worktree $dp/a")" 2
+}
+dup_refused present
+check "shared path: b's directory kept" test -f "$dp/a/a.txt"
+mv "$dp/a" "$WORK/dup.moved"
+dup_refused missing
+
+section "provision: link ending in /."
+l=$(make_repo linkdot)
+echo shared >>"$l/.git/info/exclude" && mkdir "$l/shared"
+for rel in shared/. shared/./; do
+  echo "{\"provision\":{\"link\":[\"$rel\"]}}" >"$WORK/linkdot.json"
+  n=dot${#rel}
+  (cd "$l" && SOP_CONFIG="$WORK/linkdot.json" bash "$W" create "$n" >/dev/null 2>&1); rc=$?
+  check_eq "$rel: create exits 0" "$rc" 0
+  check "$rel: linked" test -L "$WORK/worktrees/linkdot/$n/shared"
+done
+
+section "wt.sh remove: only the requested worktree"
+r=$(make_repo wtrm)
+(cd "$r" && bash "$SCRIPTS/migrate_to_bare.sh" --apply >/dev/null 2>&1)
+wtr() { (cd "$r" && bash "$WT" "$@"); }
+has_entry() { git -C "$r/main" worktree list --porcelain | grep -qxF "worktree $1"; }
+for n in wa wb wc wd held; do wtr add "$n" >/dev/null 2>&1; done
+rm -r "$r/wa" "$r/wb"
+check "status: suggests wt.sh remove, not prune" bash -c \
+  "cd '$r' && out=\$(bash '$WT' st) && grep -q 'wt.sh remove wa' <<<\"\$out\" && ! grep -q prune <<<\"\$out\""
+wtr remove wa >/dev/null 2>&1; rc=$?
+check_eq "missing directory: exit 0" "$rc" 0
+check "missing directory: entry removed" bash -c "! git -C '$r/main' worktree list --porcelain | grep -qxF 'worktree $r/wa'"
+check "missing directory: other stale entry kept" has_entry "$r/wb"
+wtr remove wc >/dev/null 2>&1; rc=$?
+check_eq "normal remove: exit 0" "$rc" 0
+check "normal remove: stale entry kept" has_entry "$r/wb"
+git -C "$r/main" worktree lock "$r/held" && mv "$r/held" "$WORK/held.moved"
+wtr remove held --force >/dev/null 2>&1; rc=$?
+check_eq "locked and missing: exit 2" "$rc" 2
+check "locked and missing: entry kept" has_entry "$r/held"
+wtr add we >/dev/null 2>&1
+rm -r "$r/we" && mv "$r/wd" "$r/we"
+wtr remove we --force >/dev/null 2>&1; rc=$?
+check_eq "another worktree's directory: exit 2" "$rc" 2
+check "another worktree's directory: kept" test -f "$r/we/a.txt"
+check "another worktree's directory: entry kept" has_entry "$r/we"
+git -C "$r/main" worktree repair "$r/we" >/dev/null 2>&1
+for n in wd we; do
+  wtr remove "$n" --force >/dev/null 2>&1; rc=$?
+  check_eq "shared path: remove $n: exit 2" "$rc" 2
+done
+check "shared path: directory kept" test -f "$r/we/a.txt"
+check_eq "shared path: both entries kept" "$(git -C "$r/main" worktree list --porcelain | grep -cxF "worktree $r/we")" 2
+
 section "remove: broken .git"
 t=$(m_task broken); need_path "$t"
 for how in missing garbage; do

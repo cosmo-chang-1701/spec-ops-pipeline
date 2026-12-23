@@ -8,7 +8,11 @@
 #                                          #   -v all changed files, -s one line each,
 #                                          #   --check exit 1 if any worktree is dirty or missing
 #   wt.sh add <branch> [<base>]            # worktree at <root>/<branch>
-#   wt.sh remove <branch> [--force]        # remove that worktree; the branch is kept
+#   wt.sh remove <branch> [--force]        # remove that worktree; the branch is kept. If its
+#                                          #   directory is gone, only that entry is dropped.
+#                                          #   Exit 2, nothing removed, if it is locked, if two
+#                                          #   entries share its path, or if the directory is not
+#                                          #   on <branch>
 #   wt.sh link-config                      # (re)create the agent-config symlinks at <root>
 #
 # add: an existing local branch is checked out as is; a branch that only exists on origin
@@ -52,6 +56,13 @@ worktree_entries() {
     /^bare$/     { bare = 1; next }
     /^prunable/  { prunable = 1; next }
     END          { flush() }'
+}
+
+# Prints the "locked [reason]" line of the worktree at $1, nothing if it is not locked.
+worktree_lock() {
+  git worktree list --porcelain | WT="worktree $1" awk '
+    /^worktree / { on = ($0 == ENVIRON["WT"]) }
+    on && /^locked/ { print }'
 }
 
 reserved_branch() {
@@ -99,7 +110,7 @@ cmd_add() {
 }
 
 cmd_remove() {
-  local branch="" force=0 path dirty dir
+  local branch="" force=0 path dirty dir lock
   while (($#)); do
     case $1 in
       --force) force=1; shift ;;
@@ -113,11 +124,18 @@ cmd_remove() {
   path=$(worktree_entries | awk -F'\t' -v b="$branch" '!found && $2 == b { print $1; found = 1 }')
   [[ -n $path ]] || die "no worktree on branch '$branch'"
 
-  if [[ ! -d $path ]]; then
-    git worktree prune
-    printf 'worktree %s was already gone; pruned its entry\n' "$path"
+  lock=$(worktree_lock "$path")
+  [[ -z $lock ]] || die "worktree is $lock, nothing removed: $path (git worktree unlock it first)"
+  (($(git worktree list --porcelain | grep -cxF "worktree $path" || true) <= 1)) ||
+    die "more than one worktree entry has this path, nothing removed: $path (see git worktree list)"
+  # Never `git worktree prune`: it drops every stale entry, also of unmounted worktrees.
+  if [[ ! -e $path && ! -L $path ]]; then
+    git worktree remove "$path"
+    printf 'worktree %s was already gone; removed its entry\n' "$path"
     return 0
   fi
+  [[ $(git -C "$path" symbolic-ref --quiet HEAD) == "refs/heads/$branch" ]] ||
+    die "directory is not on '$branch' (another worktree's, or a broken .git), nothing removed: $path"
   dirty=$(git -C "$path" status --porcelain)
   if [[ -n $dirty && $force -eq 0 ]]; then
     printf '%s\n' "$dirty" >&2
@@ -126,7 +144,6 @@ cmd_remove() {
   if ((force)); then git worktree remove --force "$path"; else git worktree remove "$path"; fi
   dir=$(dirname "$path")   # drop dirs left empty by a/b branch names
   while [[ $dir == "$ROOT"/* ]] && rmdir "$dir" 2>/dev/null; do dir=$(dirname "$dir"); done
-  git worktree prune
   printf 'removed %s (branch %s kept; delete it with: git branch -d %s)\n' "$path" "$branch" "$branch"
 }
 
@@ -161,7 +178,7 @@ cmd_link_config() {
 
 cmd_status() {
   local verbose=0 short=0 check=0 total=0 clean=0 dirty=0 missing=0
-  local path branch prunable rel head upstream counts ahead behind summary limit=10 i
+  local path branch prunable rel head upstream counts ahead behind summary limit=10 i hint
   local C_RESET="" C_BOLD="" C_DIM="" C_RED="" C_GREEN="" C_YELLOW="" C_BLUE="" C_CYAN=""
   while (($#)); do
     case $1 in
@@ -184,8 +201,15 @@ cmd_status() {
     if ((prunable)) || [[ ! -d $path ]]; then
       missing=$((missing + 1))
       if ((short)); then printf '%sMISSING%s %s [%s%s%s]\n' "$C_RED" "$C_RESET" "$rel" "$C_CYAN" "$branch" "$C_RESET"
-      else printf '%s%s%s [%s%s%s]\n   %sMISSING (directory does not exist; git worktree prune drops it)%s\n\n' \
-        "$C_BOLD" "$rel" "$C_RESET" "$C_CYAN" "$branch" "$C_RESET" "$C_RED" "$C_RESET"
+      else
+        case $branch in
+          '(detached)') hint="git worktree remove $path" ;;
+          "$BRANCH_PREFIX"*) hint="worktree.sh remove ${branch#"$BRANCH_PREFIX"}" ;;
+          "$STAGE_PREFIX"*) hint="worktree.sh remove --stage ${branch#"$STAGE_PREFIX"}" ;;
+          *) hint="wt.sh remove $branch" ;;
+        esac
+        printf '%s%s%s [%s%s%s]\n   %sMISSING (directory does not exist; %s drops its entry)%s\n\n' \
+          "$C_BOLD" "$rel" "$C_RESET" "$C_CYAN" "$branch" "$C_RESET" "$C_RED" "$hint" "$C_RESET"
       fi
       continue
     fi
