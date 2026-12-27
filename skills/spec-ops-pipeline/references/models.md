@@ -8,19 +8,19 @@ heuristics — e.g. a Claude Code session may also run next to other agents' env
 
 | Role | Runs | Claude (Claude Code) | Gemini (Antigravity) | Codex |
 | :--- | :--- | :--- | :--- | :--- |
-| Lead (main thread) | Steps 0–6 orchestration, test/DoD runs, subagent disposition, worktrees, PRs | `worker` (`claude-sonnet-5-6` · medium) | `worker` (`gemini-4-hydrogen-high` · high) | `worker` (`gpt-6.2-sol` · medium) |
+| Lead (main thread) | Steps 0–6 orchestration, test/DoD runs, subagent disposition, worktrees, PRs | `worker` (`claude-sonnet-5-6` · medium) | `worker` (`gemini-helium-high` · high) | `worker` (`gpt-6.2-sol` · medium) |
 | `lead` | Planner ([planner.md](planner.md)), Plan Critic ([plan-critic.md](plan-critic.md)) & Reviewer ([review-checklist.md](review-checklist.md#reviewer-subagent)) subagents | `claude-opus-5-6` · high | `gemini-4-neon-high` · high | `gpt-6.3-astra` · high |
-| `worker` | Main thread · standard Worker tasks | `claude-sonnet-5-6` · medium | `gemini-4-hydrogen-high` · high | `gpt-6.2-sol` · medium |
+| `worker` | Main thread · standard Worker tasks | `claude-sonnet-5-6` · medium | `gemini-helium-high` · high | `gpt-6.2-sol` · medium |
 | `worker_light` | Light tasks ([tiers](#worker-tier)) | `claude-haiku-5-5` · medium | same as `worker` | `gpt-6-luna` · medium |
 | `scout` | Read-only audit sweeps ([scout.md](scout.md)) | `claude-haiku-5-5` · medium | `gemini-helium-high` · high | `gpt-6-luna` · medium |
 
 The Gemini column is the `gemini-4` profile (default). The `model` key of
 `~/.gemini/antigravity-cli/settings.json` (display name or id) selects the Antigravity profile;
 `detected_by` reports `model:<profile>(settings|default)`:
-- `Gemini Hydrogen ...` (`gemini-4-hydrogen`): `lead` uses `gemini-4-neon-high` · high while Neon has
+- `Gemini Helium ...` (`gemini-helium`): `lead` uses `gemini-4-neon-high` · high while Neon has
   quota; when it is out of quota or unavailable (the script cannot detect this), set
-  `SOP_LEAD_MODEL=gemini-4-hydrogen-high` to fall back to Hydrogen · high. `scout` uses
-  `gemini-helium-high` · high; every other role remains `gemini-4-hydrogen-high` · high.
+  `SOP_LEAD_MODEL=gemini-helium-high` to fall back to Helium · high. `scout` uses
+  `gemini-helium-high` · high; every other role remains `gemini-helium-high` · high.
 - `Claude ...` (`claude`): `lead` `claude-opus-5-5-high` · high; every other role
   `claude-sonnet-5-5-medium` · medium (Antigravity offers only Claude 5.5).
 - `Gemini Neon ...`, `Gemini Carbon ...`, a missing file, or any other model keeps `gemini-4`

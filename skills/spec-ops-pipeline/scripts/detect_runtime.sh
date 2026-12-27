@@ -17,8 +17,8 @@
 # Per-field overrides: SOP_LEAD_MODEL, SOP_LEAD_EFFORT, SOP_WORKER_MODEL, SOP_WORKER_EFFORT,
 # SOP_WORKER_LIGHT_MODEL, SOP_WORKER_LIGHT_EFFORT, SOP_SCOUT_MODEL, SOP_SCOUT_EFFORT.
 # Gemini profile: the `model` key of ~/.gemini/antigravity-cli/settings.json (display name or
-# id) picks claude (Claude...), gemini-4-hydrogen (Gemini Hydrogen...; lead is still Neon, set
-# SOP_LEAD_MODEL=gemini-4-hydrogen-high when Neon is out of quota), or gemini-4 (default, also
+# id) picks claude (Claude...), gemini-helium (Gemini Helium...; lead is still Neon, set
+# SOP_LEAD_MODEL=gemini-helium-high when Neon is out of quota), or gemini-4 (default, also
 # for Gemini Neon..., Gemini Carbon... or any unrecognised model or missing file). The older
 # Gemini 4 ... names still match. Reported in detected_by as model:<profile>(settings|default).
 # The Gemini scout runs on Helium (gemini-helium-high); under the claude profile it uses the
@@ -119,8 +119,8 @@ case $ecosystem in
     case $gemini_cfg in
       "claude"*|claude-*)
         gemini_profile=claude            gemini_source=settings ;;
-      "gemini hydrogen"*|"gemini 4 hydrogen"*|gemini-4-hydrogen*)
-        gemini_profile=gemini-4-hydrogen gemini_source=settings ;;
+      "gemini helium"*|gemini-helium*)
+        gemini_profile=gemini-helium     gemini_source=settings ;;
       "gemini neon"*|"gemini carbon"*|"gemini 4"*|gemini-4-*)
         gemini_profile=gemini-4          gemini_source=settings ;;
       *)
@@ -133,8 +133,8 @@ case $ecosystem in
         scout_model=$worker_model            scout_effort=$worker_effort ;;
       *)
         lead_model=gemini-4-neon-high       lead_effort=high
-        worker_model=gemini-4-hydrogen-high  worker_effort=high
-        scout_model=gemini-helium-high       scout_effort=high ;;
+        worker_model=gemini-helium-high     worker_effort=high
+        scout_model=gemini-helium-high      scout_effort=high ;;
     esac
     lead_alias=$lead_model
     worker_alias=$worker_model
