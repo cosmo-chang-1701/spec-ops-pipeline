@@ -64,31 +64,34 @@ gemini_case() {
   check_eq "$1: scout" "$(role scout)" "$scout"
 }
 section "gemini profiles"
-gemini_case "no settings file" "" gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
+gemini_case "no settings file" "" gemini-4 default gemini-4-neon-high gemini-helium-high high
 gemini_case "gemini 4 neon display name" '{
   "model": "Gemini 4 Neon (Medium)"
-}' gemini-4 settings gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 settings gemini-4-neon-high gemini-helium-high high
 gemini_case "gemini 4 neon id" '{
   "model": "gemini-4-neon-high"
-}' gemini-4 settings gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 settings gemini-4-neon-high gemini-helium-high high
 gemini_case "gemini 4 hydrogen display name" '{
   "model": "Gemini 4 Hydrogen (Medium)"
-}' gemini-4-hydrogen settings gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 settings gemini-4-neon-high gemini-helium-high high
 gemini_case "gemini 4 hydrogen id" '{
   "model": "gemini-4-hydrogen-high"
-}' gemini-4-hydrogen settings gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 settings gemini-4-neon-high gemini-helium-high high
 gemini_case "gemini hydrogen display name" '{
   "model": "Gemini Hydrogen (High)"
-}' gemini-4-hydrogen settings gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 default gemini-4-neon-high gemini-helium-high high
 gemini_case "gemini neon display name" '{
   "model": "Gemini Neon (High)"
-}' gemini-4 settings gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 settings gemini-4-neon-high gemini-helium-high high
 gemini_case "gemini carbon display name" '{
   "model": "Gemini Carbon (High)"
-}' gemini-4 settings gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 settings gemini-4-neon-high gemini-helium-high high
 gemini_case "gemini helium display name" '{
   "model": "Gemini Helium (High)"
-}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-helium settings gemini-4-neon-high gemini-helium-high high
+gemini_case "gemini helium id" '{
+  "model": "gemini-helium-high"
+}' gemini-helium settings gemini-4-neon-high gemini-helium-high high
 gemini_case "claude display name" '{
   "model": "Claude Opus 5.5 (High)"
 }' claude settings claude-opus-5-5-high claude-sonnet-5-5-medium medium
@@ -100,13 +103,13 @@ gemini_case "claude id" '{
 }' claude settings claude-opus-5-5-high claude-sonnet-5-5-medium medium
 gemini_case "flash display name" '{
   "model": "Gemini 3.8 Flash (Low)"
-}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 default gemini-4-neon-high gemini-helium-high high
 gemini_case "flash id" '{
   "model": "gemini-3.8-flash-high"
-}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 default gemini-4-neon-high gemini-helium-high high
 gemini_case "unrecognised model" '{
   "model": "GPT-OSS 120B (Medium)"
-}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 default gemini-4-neon-high gemini-helium-high high
 gemini_case "top-level model wins over a later nested one" '{
   "model": "Claude Opus 5.5 (High)",
   "permissions": {
@@ -115,7 +118,7 @@ gemini_case "top-level model wins over a later nested one" '{
 }' claude settings claude-opus-5-5-high claude-sonnet-5-5-medium medium
 gemini_case "no model key" '{
   "colorScheme": "dark"
-}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 default gemini-4-neon-high gemini-helium-high high
 printf '{\n  "model": "Claude Opus 5.5 (High)"\n}\n' >"$SETTINGS"
 parse "$(run SOP_WORKER_MODEL=x)"
 check_eq "SOP_WORKER_MODEL beats the profile" "${J[worker.model]-}" x
@@ -128,16 +131,16 @@ gemini_case "nested model before the top-level one" '{
   "permissions": {
     "model": "Claude Opus 5.5 (High)"
   },
-  "model": "Gemini Hydrogen (High)"
-}' gemini-4-hydrogen settings gemini-4-neon-high gemini-4-hydrogen-high high
+  "model": "Gemini Helium (High)"
+}' gemini-helium settings gemini-4-neon-high gemini-helium-high high
 gemini_case "only a nested model" '{
   "permissions": {
     "model": "Claude Opus 5.5 (High)"
   }
-}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
-gemini_case "non-string model" '{"model": 5}' gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
+}' gemini-4 default gemini-4-neon-high gemini-helium-high high
+gemini_case "non-string model" '{"model": 5}' gemini-4 default gemini-4-neon-high gemini-helium-high high
 gemini_case "top-level array" '[{"model": "Claude Opus 5.5 (High)"}]' \
-  gemini-4 default gemini-4-neon-high gemini-4-hydrogen-high high
+  gemini-4 default gemini-4-neon-high gemini-helium-high high
 gemini_case "unparsable JSON falls back to awk" '{
   "model": "Claude Opus 5.5 (High)",
 }' claude settings claude-opus-5-5-high claude-sonnet-5-5-medium medium
@@ -152,7 +155,7 @@ mkdir -p "$WORK/minbin"
 for tool in bash tr awk; do ln -s "$(type -P "$tool")" "$WORK/minbin/$tool"; done
 check "no python3 on the minimal PATH" env -i PATH="$WORK/minbin" "$BASH" -c '! command -v python3'
 # Valid JSON where awk (first "model" line) and python3 (top-level key) disagree.
-printf '{\n  "permissions": {\n    "model": "Claude Opus 5.5 (High)"\n  },\n  "model": "Gemini Hydrogen (High)"\n}\n' >"$SETTINGS"
+printf '{\n  "permissions": {\n    "model": "Claude Opus 5.5 (High)"\n  },\n  "model": "Gemini Helium (High)"\n}\n' >"$SETTINGS"
 parse "$(run PATH="$WORK/minbin")"
 check_eq "no python3: awk result" "${J[detected_by]-}" "flag:--agent;model:claude(settings)"
 parse "$(run SOP_SCOUT_MODEL=s SOP_SCOUT_EFFORT=low)"
