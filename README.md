@@ -249,15 +249,15 @@ each merged PR. Once you have merged the PRs left to you, finish the cleanup wit
 
 ### Default model assignment
 
-| Ecosystem | Main thread (Orchestrator) | `lead` subagents (Planner, Plan Critic, Reviewer) | `worker` subagents (Standard Worker) | Light Worker | Scout |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Claude (Claude Code) | `claude-sonnet-5-6` · medium | `claude-opus-5-6` · high | `claude-sonnet-5-6` · medium | `claude-haiku-5-5` · medium | `claude-haiku-5-5` · medium |
-| Gemini 4 (Antigravity, default) | `gemini-helium-high` · high | `gemini-4-neon-high` · high | `gemini-helium-high` · high | same as Worker | `gemini-helium-high` · high |
-| Gemini Helium (Antigravity) | `gemini-helium-high` · high | `gemini-4-neon-high` · high | `gemini-helium-high` · high | same as Worker | `gemini-helium-high` · high |
-| Claude (Antigravity) | `claude-sonnet-5-5-medium` · medium | `claude-opus-5-5-high` · high | `claude-sonnet-5-5-medium` · medium | same as Worker | same as Worker |
-| Codex | `gpt-6.2-sol` · medium | `gpt-6.3-astra` · high | `gpt-6.2-sol` · medium | `gpt-6-luna` · medium | `gpt-6-luna` · medium |
+| Ecosystem | Main thread (Orchestrator) | `lead` subagents (Planner, Plan Critic, Reviewer) | `worker` subagents (Standard Worker) | High Worker (`worker_high`) | Light Worker | Scout |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Claude (Claude Code) | `claude-sonnet-5-6` · medium | `claude-opus-5-6` · high | `claude-sonnet-5-6` · medium | `claude-sonnet-5-6` · high | `claude-haiku-5-5` · medium | `claude-haiku-5-5` · medium |
+| Gemini 4 (Antigravity, default) | `gemini-helium-high` · high | `gemini-4-neon-high` · high | `gemini-helium-high` · high | `gemini-helium-high` · high | same as Worker | `gemini-helium-high` · high |
+| Gemini Helium (Antigravity) | `gemini-helium-high` · high | `gemini-4-neon-high` · high | `gemini-helium-high` · high | `gemini-helium-high` · high | same as Worker | `gemini-helium-high` · high |
+| Claude (Antigravity) | `claude-sonnet-5-5-medium` · medium | `claude-opus-5-5-high` · high | `claude-sonnet-5-5-medium` · medium | `claude-sonnet-5-5-high` · high | same as Worker | same as Worker |
+| Codex | `gpt-6.2-sol` · medium | `gpt-6.3-astra` · high | `gpt-6.2-sol` · medium | `gpt-6.2-sol` · high | `gpt-6-luna` · medium | `gpt-6-luna` · medium |
 
-Gemini profile: Antigravity's current model (`model` in `~/.gemini/antigravity-cli/settings.json`) picks the row — `Gemini Helium ...` selects `gemini-helium` (Neon is `lead` while it has quota; set `SOP_LEAD_MODEL=gemini-helium-high` when `gemini-4-neon-high` is out of quota or unavailable; Scout uses `gemini-helium-high`; other roles remain Helium), `Claude ...` selects `claude`, and `Gemini Neon ...`, `Gemini Carbon ...`, anything else, or no file selects `gemini-4` (Scout on `gemini-helium-high`). The older `Gemini 4 ...` names still match. In Codex, if `gpt-6.3-astra` is out of quota or unavailable, fall back to `gpt-6.2-sol` · high for `lead` subagents via `SOP_LEAD_MODEL=gpt-6.2-sol`.
+Gemini profile: Antigravity's current model (`model` in `~/.gemini/antigravity-cli/settings.json`) picks the row — `Gemini Helium ...` selects `gemini-helium` (Neon is `lead` while it has quota; set `SOP_LEAD_MODEL=gemini-helium-high` when `gemini-4-neon-high` is out of quota or unavailable; Scout uses `gemini-helium-high`; other roles remain Helium), `Claude ...` selects `claude` (`worker_high` uses `claude-sonnet-5-5-high` · high; other non-lead roles use `claude-sonnet-5-5-medium` · medium), and `Gemini Neon ...`, `Gemini Carbon ...`, anything else, or no file selects `gemini-4` (Scout on `gemini-helium-high`). The older `Gemini 4 ...` names still match. In Codex, if `gpt-6.3-astra` is out of quota or unavailable, fall back to `gpt-6.2-sol` · high for `lead` subagents via `SOP_LEAD_MODEL=gpt-6.2-sol`.
 
 Each phase dispatches the right model for the job while keeping the main thread on `worker`:
 - **Planner** — a read-only subagent on the `lead` model audits the code, groups findings,
@@ -268,6 +268,9 @@ Each phase dispatches the right model for the job while keeping the main thread 
   execution plan before the checkpoint ([plan-critic.md](skills/spec-ops-pipeline/references/plan-critic.md)).
 - **Reviewer** — the read-only subagent that reviews each Worker's diff always runs on the
   `lead` model; the main thread verifies its findings.
+- **High Worker (`worker_high`)** — assigned to H-risk tasks and cross-module
+  wiring/integration tasks (e.g. connecting routes, DI, hooks, config/plumbing across
+  modules). A `standard` task that fails its first review is re-dispatched on `worker_high`.
 - **Light Worker** — a task gets it only when it is L-risk, mechanical (rename, dead code,
   lint/type fixes), touches at most 5 files, and has a DoD that can tell fixed from unfixed.
   The tier shows in the checkpoint's decision matrix, and a light task that fails its first
@@ -276,7 +279,8 @@ Each phase dispatches the right model for the job while keeping the main thread 
   `file:line` leads for the Planner to verify.
 
 Override with `SOP_LEAD_MODEL`, `SOP_LEAD_EFFORT`,
-`SOP_WORKER_MODEL`, `SOP_WORKER_EFFORT`, `SOP_WORKER_LIGHT_MODEL`, `SOP_WORKER_LIGHT_EFFORT`,
+`SOP_WORKER_MODEL`, `SOP_WORKER_EFFORT`, `SOP_WORKER_HIGH_MODEL`, `SOP_WORKER_HIGH_EFFORT`,
+`SOP_WORKER_LIGHT_MODEL`, `SOP_WORKER_LIGHT_EFFORT`,
 `SOP_SCOUT_MODEL`, `SOP_SCOUT_EFFORT`. Details: [models.md](skills/spec-ops-pipeline/references/models.md).
 
 ## Configuration
@@ -335,8 +339,8 @@ Lead then merges (after the PR's checks pass, never with `--admin`, deleting the
 afterwards). The default, `["L", "M"]`, leaves only H-risk PRs to you; `[]` leaves all of them,
 `["L", "M", "H"]` none. The removed `autoMerge` / `SOP_AUTO_MERGE` settings are an error
 until you replace them, so an old `"manual"` opt-out never turns into auto-merging. A PR is
-merged only if its task was also approved in review round 1 and not escalated to the stronger
-Worker model; in `staged` mode the single PR is merged only if every task qualifies.
+merged only if its task was also approved in review round 1 and not escalated to a higher
+Worker tier; in `staged` mode the single PR is merged only if every task qualifies.
 
 `mergeMethod` is `squash` (default), `merge` or `rebase`. You can change the list, or a single
 task's Merge value, when you approve the checkpoint.
@@ -381,7 +385,7 @@ All scripts can also be used on their own.
 | Script | Purpose |
 | :--- | :--- |
 | [`preflight.sh`](skills/spec-ops-pipeline/scripts/preflight.sh) | The Lead's one-call preflight: prints one JSON line with the runtime, config, leftovers, run dir, PR readiness, baseline, base check and Docker pool |
-| [`detect_runtime.sh`](skills/spec-ops-pipeline/scripts/detect_runtime.sh) | Detect the agent ecosystem and print the `lead`, `worker`, `worker_light` and `scout` models as JSON |
+| [`detect_runtime.sh`](skills/spec-ops-pipeline/scripts/detect_runtime.sh) | Detect the agent ecosystem and print the `lead`, `worker`, `worker_high`, `worker_light` and `scout` models as JSON |
 | [`worktree.sh`](skills/spec-ops-pipeline/scripts/worktree.sh) | Layout-aware worktree lifecycle: `config`, `path`, `create`, `integrate`, `remove`, `list`, `status`, `provision`, `rundir`, `pool`, `sync`; `pool [--prune]` reports free Docker address-pool slots and orphaned Compose networks, and `remove` also deletes the worktree's unused Compose networks |
 | [`run_logged.sh`](skills/spec-ops-pipeline/scripts/run_logged.sh) | Run a command with its output in a log file; print a one-line summary (plus the tail on failure) and keep the exit code |
 | [`pr.sh`](skills/spec-ops-pipeline/scripts/pr.sh) | `preflight` / `open` / `merge` / `state`: check that PRs can be opened, push a task branch and open (or reuse) its PR, wait for checks and merge it, report a PR's state; prints one JSON line |

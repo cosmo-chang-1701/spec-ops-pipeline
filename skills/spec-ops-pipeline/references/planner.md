@@ -37,7 +37,7 @@ scout leads if any, repo rules, template paths).
    evidence, no finding.
 2. Group & plan — group findings into Worker-sized tasks with small, non-overlapping
    whitelists. Analyse dependencies per execution-plan.md §1–2 (`independent` or `staged`),
-   assign each task's Risk (`H`/`M`/`L`) and Worker tier (`light`/`standard` per models.md),
+   assign each task's Risk (`H`/`M`/`L`) and Worker tier (`light`/`standard`/`high` per models.md),
    and note shared static or runtime resources.
 3. Specs — for each task, draft a complete spec following worker-spec-template.md (fill Repo
    rules, Goal, Context, Whitelist, Forbidden, Steps, and runnable Definition of Done

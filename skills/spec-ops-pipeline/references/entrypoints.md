@@ -20,7 +20,7 @@ and the user chooses to resume. Do not redo steps 0–2.
 4. `leftovers` (`worktree.sh status`): compare with the task states in `state.json`. Worktrees of the
    current stage that already exist are reused, not re-created; a task recorded as
    `dispatched` or `in-review` has no reachable Worker anymore — re-dispatch it on its
-   `worker_tier` with its spec (plus the open findings, if any) into its existing worktree,
+   `worker_tier` (`worker_light` / `worker` / `worker_high`) with its spec (plus the open findings, if any) into its existing worktree,
    telling the new Worker to keep the uncommitted changes already there
    ([models.md](models.md#worker-tier)). A task recorded as `approved` continues
    with its commit; `committed` (with `pr_enabled`) re-runs `pr.sh open` (it reuses an open PR);

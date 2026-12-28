@@ -34,7 +34,7 @@ Lead the report with what needs a human decision; put the detail last. Always in
 
 | Task | Findings | Scope | Stage ← deps | Risk | Worker | Merge | Shared resources | DoD baseline | Critic |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| fix-auth-token | #1, #4 | `src/auth/` · 6 files | 1 | H — auth | standard | manual | — | 1 FAIL-EXPECTED · 2 PASS | 1 accepted |
+| fix-auth-token | #1, #4 | `src/auth/` · 6 files | 1 | H — auth | high | manual | — | 1 FAIL-EXPECTED · 2 PASS | 1 accepted |
 | add-rate-limit | #2 | `src/api/middleware/` · 3 files | 1 | M | standard | auto | Redis (compose) | 1 NOT-YET · 2 PASS | — |
 | drop-dead-helpers | #5 | `src/utils/` · 2 files | 1 | L | light | auto | — | 1 FAIL-EXPECTED · 1 PASS | — |
 | migrate-callers | #3 | `src/api/routes/` · 11 files | 2 ← fix-auth-token | M | standard | auto | `routes/index.py` POSSIBLE | 2 PASS · 1 FAIL-EXPECTED | 1 rejected (H) |
@@ -46,7 +46,7 @@ Lead the report with what needs a human decision; put the detail last. Always in
     changed code has no existing tests;
   - **M**: crosses modules, or changes behaviour that existing tests cover;
   - **L**: local, behaviour-preserving, covered by tests.
-- **Worker**: `light` or `standard` per [models.md](models.md#worker-tier); the user may
+- **Worker**: `light`, `standard`, or `high` per [models.md](models.md#worker-tier); the user may
   override it with the approval.
 - **Merge**: whether the task's PR is merged automatically once it is open, pre-filled from
   `auto_merge_risk` (`worktree.sh config`; [rules](#auto-merge-modes)): `auto` when the task's
@@ -122,7 +122,7 @@ The Lead merges a task's PR only when **all** hold:
 - its Merge is `auto` (its Risk is in `auto_merge_risk`, unless the user changed it);
 - it was approved in review round 1 (`ever_rejected == false`: never REQUEST_CHANGES, a failed
   gate included);
-- it was not escalated to the `worker` model.
+- it was not escalated to a higher Worker tier (`light` → `standard` or `standard` → `high`).
 
 Merge method: `merge_method` (`mergeMethod`, same files, env `SOP_MERGE_METHOD`; default
 `squash`).
@@ -274,7 +274,7 @@ It records facts only — decisions stay in `plan.md` and the specs.
     {"n": 2, "status": "pending", "tasks": ["migrate-callers"]}
   ],
   "tasks": {
-    "fix-auth-token": {"stage": 1, "status": "pending", "worker_tier": "standard", "round": 0, "worktree": null, "open_findings": [],
+    "fix-auth-token": {"stage": 1, "status": "pending", "worker_tier": "high", "round": 0, "worktree": null, "open_findings": [],
                        "risk": "H", "merge": "manual", "ever_rejected": false, "pr": null, "pr_state": null, "branch_kept": null}
   }
 }
@@ -291,8 +291,9 @@ It records facts only — decisions stay in `plan.md` and the specs.
   only shows the latest. `pr` is the PR URL; `pr_state` is the last non-success result of
   `pr.sh` (`checks-failed`, `checks-timeout`, `merge-refused`, `merge-pending`). `pr_enabled` is `false` when
   `pr.sh preflight` failed or the user asked for local commits only.
-- `worker_tier`: `light` or `standard` ([models.md](models.md#worker-tier)); set to
-  `standard` when a `light` task is escalated, and a resumed session dispatches on that tier.
+- `worker_tier`: `light`, `standard`, or `high` ([models.md](models.md#worker-tier)); updated
+  when a task is escalated (`light` → `standard`, `standard` → `high`), and a resumed session
+  dispatches on that tier.
 - `auto_cleanup` is `false` if the user said "no cleanup" at the checkpoint, whatever the
   config says. `final_pr` / `final_pr_state` are the `staged` run's single PR and its last
   non-success `pr.sh` result (`null` in `independent` mode).

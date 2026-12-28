@@ -12,10 +12,12 @@
 # Roles: the main thread (Orchestrator) runs on "worker" across all steps; "lead" runs
 # high-reasoning read-only subagents — Planner (step 1-2 audit, gap report, plan & specs),
 # Plan Critic (step 2 adversarial spec review), and Reviewer of a Worker's diff (step 5);
-# "worker" also implements standard tasks; "worker_light" implements small mechanical
+# "worker" also implements standard tasks; "worker_high" implements high-risk (H) and
+# cross-module wiring/integration tasks; "worker_light" implements small mechanical
 # L-risk tasks; "scout" sweeps code read-only during the audit.
 # Per-field overrides: SOP_LEAD_MODEL, SOP_LEAD_EFFORT, SOP_WORKER_MODEL, SOP_WORKER_EFFORT,
-# SOP_WORKER_LIGHT_MODEL, SOP_WORKER_LIGHT_EFFORT, SOP_SCOUT_MODEL, SOP_SCOUT_EFFORT.
+# SOP_WORKER_HIGH_MODEL, SOP_WORKER_HIGH_EFFORT, SOP_WORKER_LIGHT_MODEL,
+# SOP_WORKER_LIGHT_EFFORT, SOP_SCOUT_MODEL, SOP_SCOUT_EFFORT.
 # Gemini profile: the `model` key of ~/.gemini/antigravity-cli/settings.json (display name or
 # id) picks claude (Claude...), gemini-helium (Gemini Helium...; lead is still Neon, set
 # SOP_LEAD_MODEL=gemini-helium-high when Neon is out of quota), or gemini-4 (default, also
@@ -110,6 +112,8 @@ case $ecosystem in
     lead_model=claude-opus-5-6   lead_effort=high   lead_alias=opus
     worker_model=claude-sonnet-5-6 worker_effort=medium
     worker_alias=sonnet
+    worker_high_model=claude-sonnet-5-6 worker_high_effort=high
+    worker_high_alias=sonnet
     light_model=claude-haiku-5-5   light_effort=medium light_alias=haiku
     scout_model=claude-haiku-5-5   scout_effort=medium scout_alias=haiku ;;
   gemini)
@@ -130,20 +134,24 @@ case $ecosystem in
       claude)
         lead_model=claude-opus-5-5-high      lead_effort=high
         worker_model=claude-sonnet-5-5-medium worker_effort=medium
+        worker_high_model=claude-sonnet-5-5-high worker_high_effort=high
         scout_model=$worker_model            scout_effort=$worker_effort ;;
       *)
         lead_model=gemini-4-neon-high       lead_effort=high
         worker_model=gemini-helium-high     worker_effort=high
+        worker_high_model=gemini-helium-high worker_high_effort=high
         scout_model=gemini-helium-high      scout_effort=high ;;
     esac
     lead_alias=$lead_model
     worker_alias=$worker_model
+    worker_high_alias=$worker_high_model
     light_model=$worker_model light_effort=$worker_effort light_alias=$worker_alias
     scout_alias=$scout_model
     detected_by+=";model:$gemini_profile($gemini_source)" ;;
   codex)
     lead_model=gpt-6.3-astra lead_effort=high     lead_alias=$lead_model
     worker_model=gpt-6.2-sol worker_effort=medium worker_alias=$worker_model
+    worker_high_model=gpt-6.2-sol worker_high_effort=high worker_high_alias=$worker_high_model
     light_model=gpt-6-luna   light_effort=medium  light_alias=$light_model
     scout_model=gpt-6-luna   scout_effort=medium  scout_alias=$scout_model ;;
 esac
@@ -154,6 +162,9 @@ lead_effort=${SOP_LEAD_EFFORT:-$lead_effort}
 worker_model=${SOP_WORKER_MODEL:-$worker_model}
 worker_effort=${SOP_WORKER_EFFORT:-$worker_effort}
 [[ -n ${SOP_WORKER_MODEL:-} ]] && worker_alias=$SOP_WORKER_MODEL
+worker_high_model=${SOP_WORKER_HIGH_MODEL:-$worker_high_model}
+worker_high_effort=${SOP_WORKER_HIGH_EFFORT:-$worker_high_effort}
+[[ -n ${SOP_WORKER_HIGH_MODEL:-} ]] && worker_high_alias=$SOP_WORKER_HIGH_MODEL
 light_model=${SOP_WORKER_LIGHT_MODEL:-$light_model}
 light_effort=${SOP_WORKER_LIGHT_EFFORT:-$light_effort}
 [[ -n ${SOP_WORKER_LIGHT_MODEL:-} ]] && light_alias=$SOP_WORKER_LIGHT_MODEL
@@ -161,10 +172,11 @@ scout_model=${SOP_SCOUT_MODEL:-$scout_model}
 scout_effort=${SOP_SCOUT_EFFORT:-$scout_effort}
 [[ -n ${SOP_SCOUT_MODEL:-} ]] && scout_alias=$SOP_SCOUT_MODEL
 
-printf '{"ecosystem":"%s","detected_by":"%s","lead":{"model":"%s","effort":"%s","dispatch_model":"%s"},"worker":{"model":"%s","effort":"%s","dispatch_model":"%s"},"worker_light":{"model":"%s","effort":"%s","dispatch_model":"%s"},"scout":{"model":"%s","effort":"%s","dispatch_model":"%s"},"session_split":"%s"}\n' \
+printf '{"ecosystem":"%s","detected_by":"%s","lead":{"model":"%s","effort":"%s","dispatch_model":"%s"},"worker":{"model":"%s","effort":"%s","dispatch_model":"%s"},"worker_high":{"model":"%s","effort":"%s","dispatch_model":"%s"},"worker_light":{"model":"%s","effort":"%s","dispatch_model":"%s"},"scout":{"model":"%s","effort":"%s","dispatch_model":"%s"},"session_split":"%s"}\n' \
   "$ecosystem" "$(json_escape "$detected_by")" \
   "$(json_escape "$lead_model")" "$(json_escape "$lead_effort")" "$(json_escape "$lead_alias")" \
   "$(json_escape "$worker_model")" "$(json_escape "$worker_effort")" "$(json_escape "$worker_alias")" \
+  "$(json_escape "$worker_high_model")" "$(json_escape "$worker_high_effort")" "$(json_escape "$worker_high_alias")" \
   "$(json_escape "$light_model")" "$(json_escape "$light_effort")" "$(json_escape "$light_alias")" \
   "$(json_escape "$scout_model")" "$(json_escape "$scout_effort")" "$(json_escape "$scout_alias")" \
   "$session_split"

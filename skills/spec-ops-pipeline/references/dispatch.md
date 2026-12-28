@@ -1,7 +1,7 @@
 # Dispatching the Worker
 
-Use the `detect_runtime.sh` block of the task's `worker_tier`: `worker` for `standard`,
-`worker_light` for `light` ([models.md](models.md#worker-tier)). Always pass the **complete spec** (the
+Use the `detect_runtime.sh` block of the task's `worker_tier`: `worker_high` for `high`,
+`worker` for `standard`, `worker_light` for `light` ([models.md](models.md#worker-tier)). Always pass the **complete spec** (the
 Worker cannot see the Lead's context) and the worktree's **absolute path**.
 
 ## Claude Code (ecosystem: claude)
@@ -67,8 +67,9 @@ Respect the concurrency cap (`max_parallel`, default 4); dispatch the rest as ea
   (Same pattern for `agy`, one `(cd <worktree> && agy ...) > <report> &` per task.)
 - Review rounds go back to the same Worker for that task only (`SendMessage` to its agent
   in Claude Code; a new `codex exec` / `agy` run in the same worktree otherwise). Escalating
-  a `light` task to `standard` is always a new dispatch on the `worker` model (a message keeps
-  the old model): full spec plus `open_findings`, same worktree.
+  a `light` task to `standard` (`worker`) or a `standard` task to `high` (`worker_high`) is
+  always a new dispatch on the escalated model (a message keeps the old model): full spec plus
+  `open_findings`, same worktree.
 
 ## Any runtime
 - Keep spec and report files in the run dir (`worktree.sh rundir`), never inside the

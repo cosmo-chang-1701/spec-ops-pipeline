@@ -38,6 +38,9 @@ check_eq "lead dispatch alias" "${J[lead.dispatch_model]-}" opus
 check_eq "worker model" "${J[worker.model]-}" claude-sonnet-5-6
 check_eq "worker effort" "${J[worker.effort]-}" medium
 check_eq "worker dispatch alias" "${J[worker.dispatch_model]-}" sonnet
+check_eq "worker_high model" "${J[worker_high.model]-}" claude-sonnet-5-6
+check_eq "worker_high effort" "${J[worker_high.effort]-}" high
+check_eq "worker_high dispatch alias" "${J[worker_high.dispatch_model]-}" sonnet
 check_eq "light worker model" "${J[worker_light.model]-}" claude-haiku-5-5
 check_eq "light worker effort" "${J[worker_light.effort]-}" medium
 check_eq "light worker dispatch alias" "${J[worker_light.dispatch_model]-}" haiku
@@ -59,6 +62,9 @@ gemini_case() {
   for r in worker worker_light; do
     check_eq "$1: $r" "$(role "$r")" "$6/$7/$6"
   done
+  local worker_high=$6/$7/$6
+  [[ $3 != claude ]] || worker_high=claude-sonnet-5-5-high/high/claude-sonnet-5-5-high
+  check_eq "$1: worker_high" "$(role worker_high)" "$worker_high"
   local scout=gemini-helium-high/high/gemini-helium-high
   [[ $3 != claude ]] || scout=$6/$7/$6
   check_eq "$1: scout" "$(role scout)" "$scout"
@@ -176,6 +182,7 @@ section "codex defaults"
 AGENT=codex; parse "$(run)"
 check_eq "codex lead" "$(role lead)" gpt-6.3-astra/high/gpt-6.3-astra
 check_eq "codex worker" "$(role worker)" gpt-6.2-sol/medium/gpt-6.2-sol
+check_eq "codex worker_high" "$(role worker_high)" gpt-6.2-sol/high/gpt-6.2-sol
 check_eq "codex worker_light" "$(role worker_light)" gpt-6-luna/medium/gpt-6-luna
 check_eq "codex scout" "$(role scout)" gpt-6-luna/medium/gpt-6-luna
 parse "$(run SOP_LEAD_MODEL=gpt-6.2-sol)"
@@ -190,7 +197,10 @@ check_eq "SOP_LEAD_EFFORT" "${J[lead.effort]-}" max
 check_eq "SOP_WORKER_MODEL" "${J[worker.model]-}" haiku
 check_eq "SOP_WORKER_EFFORT" "${J[worker.effort]-}" low
 check_eq "SOP_WORKER_MODEL sets the dispatch alias" "${J[worker.dispatch_model]-}" haiku
-parse "$(run SOP_WORKER_LIGHT_MODEL=sonnet SOP_WORKER_LIGHT_EFFORT=low SOP_SCOUT_MODEL=sonnet SOP_SCOUT_EFFORT=medium)"
+parse "$(run SOP_WORKER_HIGH_MODEL=opus SOP_WORKER_HIGH_EFFORT=max SOP_WORKER_LIGHT_MODEL=sonnet SOP_WORKER_LIGHT_EFFORT=low SOP_SCOUT_MODEL=sonnet SOP_SCOUT_EFFORT=medium)"
+check_eq "SOP_WORKER_HIGH_MODEL" "${J[worker_high.model]-}" opus
+check_eq "SOP_WORKER_HIGH_EFFORT" "${J[worker_high.effort]-}" max
+check_eq "SOP_WORKER_HIGH_MODEL sets the dispatch alias" "${J[worker_high.dispatch_model]-}" opus
 check_eq "SOP_WORKER_LIGHT_MODEL sets the dispatch alias" "${J[worker_light.dispatch_model]-}" sonnet
 check_eq "SOP_WORKER_LIGHT_EFFORT" "${J[worker_light.effort]-}" low
 check_eq "SOP_SCOUT_MODEL sets the dispatch alias" "${J[scout.dispatch_model]-}" sonnet
