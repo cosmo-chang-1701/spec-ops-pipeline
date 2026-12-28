@@ -216,27 +216,30 @@ ln -s ~/src/spec-ops-pipeline/skills/spec-ops-pipeline \
 
 ### 預設模型分配
 
-| 生態系 | 主線程（Orchestrator） | `lead` subagents（Planner、Plan Critic、Reviewer） | `worker` subagents（標準 Worker） | 輕量 Worker | Scout |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Claude（Claude Code） | `claude-sonnet-5-6` · medium | `claude-opus-5-6` · high | `claude-sonnet-5-6` · medium | `claude-haiku-5-5` · medium | `claude-haiku-5-5` · medium |
-| Gemini 4（Antigravity，預設） | `gemini-helium-high` · high | `gemini-4-neon-high` · high | `gemini-helium-high` · high | 與 Worker 相同 | `gemini-helium-high` · high |
-| Gemini Helium（Antigravity） | `gemini-helium-high` · high | `gemini-4-neon-high` · high | `gemini-helium-high` · high | 與 Worker 相同 | `gemini-helium-high` · high |
-| Claude（Antigravity） | `claude-sonnet-5-5-medium` · medium | `claude-opus-5-5-high` · high | `claude-sonnet-5-5-medium` · medium | 與 Worker 相同 | 與 Worker 相同 |
-| Codex | `gpt-6.2-sol` · medium | `gpt-6.3-astra` · high | `gpt-6.2-sol` · medium | `gpt-6-luna` · medium | `gpt-6-luna` · medium |
+| 生態系 | 主線程（Orchestrator） | `lead` subagents（Planner、Plan Critic、Reviewer） | `worker` subagents（標準 Worker） | 高階 Worker（`worker_high`） | 輕量 Worker | Scout |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Claude（Claude Code） | `claude-sonnet-5-6` · medium | `claude-opus-5-6` · high | `claude-sonnet-5-6` · medium | `claude-sonnet-5-6` · high | `claude-haiku-5-5` · medium | `claude-haiku-5-5` · medium |
+| Gemini 4（Antigravity，預設） | `gemini-helium-high` · high | `gemini-4-neon-high` · high | `gemini-helium-high` · high | `gemini-helium-high` · high | 與 Worker 相同 | `gemini-helium-high` · high |
+| Gemini Helium（Antigravity） | `gemini-helium-high` · high | `gemini-4-neon-high` · high | `gemini-helium-high` · high | `gemini-helium-high` · high | 與 Worker 相同 | `gemini-helium-high` · high |
+| Claude（Antigravity） | `claude-sonnet-5-5-medium` · medium | `claude-opus-5-5-high` · high | `claude-sonnet-5-5-medium` · medium | `claude-sonnet-5-5-high` · high | 與 Worker 相同 | 與 Worker 相同 |
+| Codex | `gpt-6.2-sol` · medium | `gpt-6.3-astra` · high | `gpt-6.2-sol` · medium | `gpt-6.2-sol` · high | `gpt-6-luna` · medium | `gpt-6-luna` · medium |
 
-Gemini 的設定檔取決於 Antigravity 目前使用的模型（`~/.gemini/antigravity-cli/settings.json` 中的 `model`）：`Gemini Helium ...` 使用 `gemini-helium`（`lead` 在 Neon 有配額時使用 Neon；當 `gemini-4-neon-high` 配額用盡或無法使用時，設定 `SOP_LEAD_MODEL=gemini-helium-high` 退回 Helium；Scout 使用 `gemini-helium-high`，其他角色維持 Helium）、`Claude ...` 使用 `claude`，而 `Gemini Neon ...`、`Gemini Carbon ...`、其他模型或找不到檔案時使用 `gemini-4`（Scout 使用 `gemini-helium-high`）。舊的 `Gemini 4 ...` 名稱仍可匹配。在 Codex 中，若 `gpt-6.3-astra` 配額用盡或無法使用，可透過 `SOP_LEAD_MODEL=gpt-6.2-sol` 讓 `lead` subagent 退回 `gpt-6.2-sol` · high。
+Gemini 的設定檔取決於 Antigravity 目前使用的模型（`~/.gemini/antigravity-cli/settings.json` 中的 `model`）：`Gemini Helium ...` 使用 `gemini-helium`（`lead` 在 Neon 有配額時使用 Neon；當 `gemini-4-neon-high` 配額用盡或無法使用時，設定 `SOP_LEAD_MODEL=gemini-helium-high` 退回 Helium；Scout 使用 `gemini-helium-high`，其他角色維持 Helium）、`Claude ...` 使用 `claude`（`worker_high` 使用 `claude-sonnet-5-5-high` · high；其他非 `lead` 角色維持 `claude-sonnet-5-5-medium` · medium），而 `Gemini Neon ...`、`Gemini Carbon ...`、其他模型或找不到檔案時使用 `gemini-4`（Scout 使用 `gemini-helium-high`）。舊的 `Gemini 4 ...` 名稱仍可匹配。在 Codex 中，若 `gpt-6.3-astra` 配額用盡或無法使用，可透過 `SOP_LEAD_MODEL=gpt-6.2-sol` 讓 `lead` subagent 退回 `gpt-6.2-sol` · high。
 
 主線程維持在 `worker` 模型，各階段則依職責派出對應模型的 subagent：
 - **Planner**：在 Step 1–2 由 `lead` 模型的唯讀 subagent 進行深度稽核、任務分組，並撰寫執行計畫與 Worker spec（[planner.md](skills/spec-ops-pipeline/references/planner.md)）；主線程負責查驗每處 `file:line` 證據、落盤檔案並執行重疊與 DoD 檢查。
 - **Plan Critic**：在 Step 2 一律由 `lead` 模型的唯讀 subagent 對抗式挑戰 spec 與執行計畫（[plan-critic.md](skills/spec-ops-pipeline/references/plan-critic.md)）。
 - **Reviewer**：審查每個 Worker diff 的唯讀 subagent，一律使用 `lead` 模型；主線程負責查驗其發現。
+- **高階 Worker（`worker_high`）**：用於 H 風險任務，或跨模組的接線與整合任務（例如跨模組連接
+  路由、DI、hook、設定等）。第一輪審查沒通過的 `standard` 任務，會改用 `worker_high` 重新派工。
 - **輕量 Worker**：任務必須是 L 風險、機械性修改（改名、刪死碼、lint/型別修正）、最多 5 個檔案，
   且 DoD 能分辨修好與沒修好，才會使用。分級會顯示在 checkpoint 的決策矩陣中；第一輪審查沒通過的
   輕量任務，會改用 `worker` 模型重新派工。
 - **Scout**：稽核範圍很大時，由唯讀的 scout 平行掃描並回傳 `file:line` 線索交給 Planner 驗證。
 
 可用 `SOP_LEAD_MODEL`、`SOP_LEAD_EFFORT`、
-`SOP_WORKER_MODEL`、`SOP_WORKER_EFFORT`、`SOP_WORKER_LIGHT_MODEL`、`SOP_WORKER_LIGHT_EFFORT`、
+`SOP_WORKER_MODEL`、`SOP_WORKER_EFFORT`、`SOP_WORKER_HIGH_MODEL`、`SOP_WORKER_HIGH_EFFORT`、
+`SOP_WORKER_LIGHT_MODEL`、`SOP_WORKER_LIGHT_EFFORT`、
 `SOP_SCOUT_MODEL`、`SOP_SCOUT_EFFORT` 覆寫。詳見 [models.md](skills/spec-ops-pipeline/references/models.md)。
 
 ## 設定
@@ -294,7 +297,7 @@ git common dir 內，所以永遠不會被當成變更、所有 worktree 共用�
 只有 H 風險的 PR 留給你合併；`[]` 表示全部由你合併，`["L", "M", "H"]` 表示全部自動合併。
 已移除的 `autoMerge` / `SOP_AUTO_MERGE` 設定在你改成 `autoMergeRisk` 之前會直接報錯，避免舊的
 `"manual"` 設定被悄悄改成自動合併。
-任務還必須在第 1 輪審查就通過、且未升級到較強的 Worker 模型，PR 才會自動合併；`staged` 模式下
+任務還必須在第 1 輪審查就通過、且未升級到較高的 Worker 層級，PR 才會自動合併；`staged` 模式下
 須每個任務都符合，才會合併那個單一 PR。
 
 `mergeMethod` 可設為 `squash`（預設）、`merge` 或 `rebase`。核准 checkpoint 時，你可以更改風險
@@ -338,7 +341,7 @@ worktree 之前，Lead 會先檢查 `worktree.sh pool`；位址池不足時，�
 | 腳本 | 用途 |
 | :--- | :--- |
 | [`preflight.sh`](skills/spec-ops-pipeline/scripts/preflight.sh) | Lead 一次完成的 preflight：輸出一行 JSON，含執行環境、設定、殘留任務、run dir、PR 就緒狀態、baseline、base 檢查與 Docker 位址池 |
-| [`detect_runtime.sh`](skills/spec-ops-pipeline/scripts/detect_runtime.sh) | 偵測 agent 生態系，並以 JSON 輸出 `lead`、`worker`、`worker_light` 與 `scout` 模型 |
+| [`detect_runtime.sh`](skills/spec-ops-pipeline/scripts/detect_runtime.sh) | 偵測 agent 生態系，並以 JSON 輸出 `lead`、`worker`、`worker_high`、`worker_light` 與 `scout` 模型 |
 | [`worktree.sh`](skills/spec-ops-pipeline/scripts/worktree.sh) | 感知佈局的 worktree 生命週期管理：`config`、`path`、`create`、`integrate`、`remove`、`list`、`status`、`provision`、`rundir`、`pool`、`sync`；`pool [--prune]` 回報 Docker 位址池剩餘名額與孤立的 Compose 網路，`remove` 也會刪除該 worktree 未使用的 Compose 網路 |
 | [`run_logged.sh`](skills/spec-ops-pipeline/scripts/run_logged.sh) | 執行指令並把輸出寫入 log 檔；只印一行摘要（失敗時附最後幾行），並保留原本的 exit code |
 | [`pr.sh`](skills/spec-ops-pipeline/scripts/pr.sh) | `preflight` / `open` / `merge` / `state`：檢查能否開 PR、push 任務分支並開（或沿用）PR、等 checks 通過後合併、查詢 PR 狀態；輸出一行 JSON |

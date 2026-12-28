@@ -27,11 +27,12 @@ description: >-
 Tempted to "just fix it"? Write a spec.
 
 ## Model assignment
-Preflight `runtime` gives the models per role (`lead`, `worker`, `worker_light`,
+Preflight `runtime` gives the models per role (`lead`, `worker`, `worker_high`, `worker_light`,
 `scout`). The main thread (Orchestrator / Lead) always runs on `worker`; each phase
 dispatches subagents on the matching model (`lead` for the Planner, Plan Critic, and
-Reviewer; `worker` for standard Workers; `worker_light` for light Workers; `scout` for
-audit sweeps). Roles, defaults, overrides, tiers: [models.md](references/models.md). If you
+Reviewer; `worker_high` for high-risk / cross-module wiring Workers; `worker` for standard
+Workers; `worker_light` for light Workers; `scout` for audit sweeps). Roles, defaults,
+overrides, tiers: [models.md](references/models.md). If you
 are not on the `worker` model, tell the user how to switch (`/model`, `/effort` in Claude
 Code); do not silently continue.
 
@@ -145,7 +146,7 @@ deferral, and the stage when integrated.
    fixes only; else ask).
 3. Insert the worktree path and base into each spec, then dispatch **all of the stage's
    Workers in parallel** per [dispatch.md](references/dispatch.md), each on the model of its
-   `worker_tier` (`worker` / `worker_light`; cap `max_parallel`).
+   `worker_tier` (`worker_high` / `worker` / `worker_light`; cap `max_parallel`).
 
 ### 4. Gate (per task)
 1. `bash SKILL_DIR/scripts/check_scope.sh <worktree> <whitelist-file>` must exit 0; on
@@ -158,8 +159,8 @@ Follow [review-checklist.md](references/review-checklist.md): the diff is review
 read-only **Reviewer** subagent on the `lead` model (you verify its findings) against the
 recorded base. Issue APPROVE or REQUEST_CHANGES with numbered `file:line`
 findings; loop with the Worker at most **3 rounds**, then escalate to the user.
-Tasks loop independently. A `light` task failing round 1 is re-dispatched on the
-`worker` model ([models.md](references/models.md#worker-tier)).
+Tasks loop independently. A `light` or `standard` task failing round 1 is escalated one tier
+and re-dispatched (`worker` or `worker_high`; [models.md](references/models.md#worker-tier)).
 - `independent`: on APPROVE, commit, push, open the PR with `pr.sh` and merge it when the
   [auto-merge rules](references/execution-plan.md#auto-merge-modes) allow, with no question
   ([§4a](references/execution-plan.md#4a-after-approve-independent-mode)).
